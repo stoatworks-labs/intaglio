@@ -1,8 +1,9 @@
 # intaglio
 
 > **AI-assisted project.** This codebase was created with [Claude](https://claude.com/claude-code)
-> (Anthropic), directed and reviewed by a human author. It has **never been
-> loaded into Resolume on macOS**. Everything below is measured by an offline harness that drives
+> (Anthropic), directed and reviewed by a human author. On macOS it has been loaded into
+> Resolume Arena 7.29 only through Arena's REST API, to check its presets on a still test card,
+> and **never used in a show**. Everything below is measured by an offline harness that drives
 > the real plugin class in a headless GL context: the lines counted against the pitch, the ink
 > coverage against the weight curve, a solid plate at the dark end and bare paper at the light
 > end, and the angles the lines actually come out at. Each check runs at two rasters and fails if
@@ -132,18 +133,55 @@ Resolume's bundled demo media.*
 Every length is a fraction of the frame height rather than a number of pixels,
 so the same settings give the same drawing at 720p and at 4K. That's checked
 rather than just claimed: the measurements run at two rasters and fail if they
-disagree.
+disagree. Up to v0.1.0 it wasn't true at the top of Flow Smoothing, whose blur
+stopped at 32 pixels: above about 0.73 at 1080p and 0.56 at 4K the control fell
+short of what it asked for. v0.1.1 smooths by the amount it says at every size
+(`igtest --smoothing`), and below those points renders are byte-identical to
+v0.1.0's. A show saved above them looks calmer than it did.
+
+## Presets in Resolume's own menu
+
+Intaglio puts six presets in **Resolume's own preset menu** for the effect, the
+dropdown at the top of its panel:
+
+- **Steel Engraving**: fine black cross-hatching at 60° on white.
+- **Banknote Green**: very fine green lines in three sets.
+- **Drypoint**: coarser lines with plate tone, bite and a heavy burr.
+- **Woodcut**: one set of heavy, flowing lines and no cross-hatch.
+- **White Line**: light lines on dark paper, inverted so the picture still
+  reads as a positive.
+- **Blueprint**: straight white hatching on blue, inverted the same way.
+
+There's nothing to install. The first time Arena or Avenue loads the plugin, it
+writes them into
+
+```
+~/Documents/Resolume Arena/Presets/Video Effects/SW Intaglio/
+```
+
+before Resolume reads that folder, so they're there on the first launch. They
+are ordinary Resolume presets. Intaglio only replaces a file it wrote and you
+haven't changed since: edit one and yours stays, delete one and it stays
+deleted (delete the whole `SW Intaglio` folder to have them all back). Set the
+environment variable `STOATWORKS_ARENA_PRESETS=off` to stop it writing
+anything. The presets leave Detect On and Detail (which depend on your
+footage), Angle Offset (your angle: the cross-hatch follows it), Mix and
+Arena's own Opacity alone.
 
 ## Status
 
-**v0.1.0 (built 2026-09-22), released 2026-09-23, and still early days.**
+**v0.1.1, and still early days.** v0.1.0 was built on 2026-09-22 and released
+on 2026-09-23.
 
 User guide: [docs/USER-GUIDE.md](docs/USER-GUIDE.md), also at https://stoatworks-labs.com/software/intaglio/guide/
 
-It has **never been loaded into Resolume on macOS**. Everything here comes from the
-offline harness, which drives the real plugin class headless. `oxbow probe` reads the
-bundle the way a host does and finds `SW Intaglio` / `IG01` / effect, but on macOS
-nothing has instantiated it. There's no OpenFX port and no factory presets. The
+On macOS, a local build of v0.1.1 has been loaded into Resolume Arena 7.29 on an
+Apple M4 Max and driven through Arena's REST API: all six presets are listed and
+each recalls exactly. They were drawn on a still test card, so nothing about
+moving video has been seen in Resolume, and it has never been used in a show.
+Everything else here comes from the offline harness, which drives the real
+plugin class headless. `oxbow probe` reads the bundle the way a host does and
+finds `SW Intaglio` / `IG01` / effect. There's no OpenFX port. The
 [browser demo](https://intaglio-demo.stoatworks-labs.com) runs the plugin's own seven
 passes ported to WebGL2, and `demo/tools/check_shaders.py` holds that GLSL
 character for character against `source/Shaders.cpp`, but the `Controls.cpp`
@@ -151,7 +189,9 @@ conversions and the buffer sizing beside it are a hand translation and nothing
 checks those. The render cost is measured on
 macOS (Apple Silicon) only: **0.59 ms/frame at 720p, 1.19 at 1080p,
 4.57 at 4K** (medians of three runs; the 720p figure jitters between 0.59
-and 0.75). The universal build has never run on an Intel Mac.
+and 0.75). v0.1.1's wider Flow Smoothing costs about the same (4.3 to 4.8 ms
+at 4K) and takes about 44 MB more memory at 4K. The universal build has never
+run on an Intel Mac.
 
 The checks have run on a second rasteriser. GitHub's macOS runner has no GPU,
 so CI (`.github/workflows/ci.yml`) runs `--flow`, `--pitch`, `--weight`, `--limits`, `--perpendicular`, `--crosshatch` and `--negative` and the control sweep
@@ -159,7 +199,7 @@ so CI (`.github/workflows/ci.yml`) runs `--flow`, `--pitch`, `--weight`, `--limi
 passed. The Windows x64 DLL has been compiled with MSVC by `release.yml` on
 GitHub.
 
-On Windows it has been loaded: a CI build of the v0.1.0 source went through the fleet's Arena gate on 2026-09-23 (Resolume Arena 7.27.1 on win-lab, Mesa llvmpipe, no GPU) and passed 9 of 9. It loads from Extra Effects, registers as `SW Intaglio` / `IG01` / effect, all 31 host parameters (Arena's Opacity plus these 30) match the declaration in name, order, type, range and default, it renders, Arena's log stays clean, and all 26 controls the gate probes moved the picture. That says nothing about speed or a real GPU.
+WINDOWS_PENDING Before that, on Windows, a CI build of the v0.1.0 source went through the fleet's Arena gate on 2026-09-23 (Resolume Arena 7.27.1 on win-lab, Mesa llvmpipe, no GPU) and passed 9 of 9. It loads from Extra Effects, registers as `SW Intaglio` / `IG01` / effect, all 31 host parameters (Arena's Opacity plus these 30) match the declaration in name, order, type, range and default, it renders, Arena's log stays clean, and all 26 controls the gate probes moved the picture. That says nothing about speed or a real GPU.
 
 The plugin shows 30 parameters in all (`igtest --list`): the 25 controls and a
 five-entry About block (About, User guide, Project page, Source on GitHub,
@@ -177,7 +217,9 @@ What's measured, on this Mac:
 | perpendicularity | lines **0.00°** and **0.02°** from perpendicular to a known gradient, at the two rasters |
 | the cross-hatch angle | **62.00°** measured for 62° asked, at both rasters |
 | the cross-hatch union | one, two and three sets reach the tone asked for to **0.0009**, except three at exactly 60°, which over-cover by 0.025 |
-| negative controls | five deliberately wrong models, **all five** detected |
+| Flow Smoothing | at 0.8, 0.9 and 1.0 the blur is within **1.6%** of the amount the control names, at 1920×1080 and 480×270, and the two agree to 0.8% (v0.1.0's fell 6%, 24% and 45% short at 1080p) |
+| the host's drawing state | **0 of 22** items changed after loading, five frames and unloading, and a host that leaves blending on doesn't reach the picture (v0.1.0 changed 38) |
+| negative controls | six deliberately wrong models, **all six** detected |
 | dead controls | **25** parameters, all live |
 
 What **isn't** verified yet:
@@ -215,8 +257,11 @@ The offline harness renders the plugin class itself, headless:
     ./build/igtest --perpendicular            the lines against a known gradient
     ./build/igtest --crosshatch               the second set, and its angle
     ./build/igtest --flow                     the flow field, in degrees
+    ./build/igtest --smoothing                Flow Smoothing's blur, at two rasters
     ./build/igtest --negative                 every check above, against a wrong model
-    ./build/igtest --bench                    720p through 4K
+    ./build/igtest --glstate                  the host's GL state handed back as found
+    ./build/igtest --diag                     the log folder, made without a shell
+    ./build/igtest --bench                    720p through 4K (honours --set)
     ./build/igtest --pipe --size 1920x1080 --script cues.txt
                                               raw RGBA frames in and out, for filming
     python3 tools/sweep.py                    no control is silently dead

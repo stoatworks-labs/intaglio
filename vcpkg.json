@@ -1,6 +1,6 @@
 {
   "name": "intaglio",
-  "version-string": "0.1.0",
+  "version-string": "0.1.1",
   "description": "Dependencies for building the intaglio FFGL plugin. GLEW is only needed on Windows; macOS uses the system OpenGL framework.",
   "dependencies": [
     {

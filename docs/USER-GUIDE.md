@@ -17,19 +17,22 @@ screen capture. The rings on the left have a tangent that can be worked out
 exactly, and that's what the flow field is measured against. The strip along
 the bottom is a tone ramp covering every weight the curve can ask for.*
 
-> **Before you rely on this:** it's released at **v0.1.0**, and it's still early days.
+> **Before you rely on this:** this is **v0.1.1**, and it's still early days.
 > The central claims are measured on rendered frames rather than taken on trust. A black
 > input prints a coverage of **1.000000** (a solid plate) and a white one **0.000000** (bare
 > paper). Ink coverage follows the weight curve to within **0.0005** at five tones. Every check
 > runs at two resolutions and fails if the two disagree, and all 25 controls are confirmed to
 > change the picture.
 >
-> It has **never been loaded into Resolume on macOS**. On Windows, a build of v0.1.0 loads,
-> registers and renders in Resolume Arena 7.27.1, with every control matching what the plugin
-> declares and every one of them moving the picture. That was on software rendering, so it says
-> nothing about a GPU. I haven't tested how the controls look in the host's inspector, for
-> example whether Ink and Paper show as colour swatches. **Try it on a spare layer first**, and
-> please report anything that misbehaves.
+> On macOS, v0.1.1 has been loaded into Resolume Arena 7.29 and driven through Arena's REST API:
+> all six presets are in the preset menu and each one recalls exactly. That was on a still test
+> card, so I haven't yet watched it on moving video in Resolume, or used it in a show.
+> WINDOWS_PENDING Before that, a build of v0.1.0 loaded, registered and rendered in Resolume
+> Arena 7.27.1 on Windows, with every control matching what the plugin declares and every one of
+> them moving the picture. That was on software rendering, so it says nothing about a GPU. I
+> haven't checked how the controls look in the host's inspector, for example whether Ink and
+> Paper show as colour swatches. **Try it on a spare layer first**, and please report anything
+> that misbehaves.
 >
 > This codebase was created with AI assistance, directed and reviewed by a human
 > author.
@@ -84,7 +87,48 @@ Then try three things, in this order:
 
 **Every length is a fraction of the frame height**, never a number of pixels.
 The same settings give the same drawing on a 720p preview and on a 4K output.
-You can set a look on a small monitor and get that look on the wall.
+You can set a look on a small monitor and get that look on the wall. In v0.1.0
+that wasn't quite true at the top of **Flow Smoothing**, which did less on a
+large composition than on a small one. From v0.1.1 it holds across the whole
+range.
+
+---
+
+## Presets
+
+Intaglio puts six presets in **Resolume's own preset menu**, the dropdown at the
+top of the effect's panel:
+
+- **Steel Engraving**: fine black cross-hatching at 60° on white.
+- **Banknote Green**: very fine green lines in three sets.
+- **Drypoint**: coarser lines with plate tone, bite and a heavy burr.
+- **Woodcut**: one set of heavy, flowing lines and no cross-hatch.
+- **White Line**: light lines on dark paper, inverted so the picture still
+  reads as a positive.
+- **Blueprint**: straight white hatching on blue, inverted the same way.
+
+There's nothing to install. The first time Resolume loads Intaglio, it writes
+them into `Documents/Resolume Arena/Presets/Video Effects/SW Intaglio/`, before
+Resolume reads that folder, so they're there on the first launch.
+
+They're ordinary Resolume presets. Intaglio only ever replaces one it wrote and
+you haven't touched: edit one and your version stays, delete one and it stays
+gone. Delete the whole `SW Intaglio` folder to get them all back. To stop
+Intaglio writing anything there, set the environment variable
+`STOATWORKS_ARENA_PRESETS=off`.
+
+The presets leave **Detect On** and **Detail** alone, because they depend on
+your footage, and **Angle Offset**, because that's your angle and the
+cross-hatch follows it. They leave **Mix** and Resolume's own Opacity alone too.
+Three things to know if you change one:
+
+- **Cross Angle**, **Engage Threshold** and **Engage Softness** only do
+  anything at Sets 2 or 3. In Woodcut, which has one set, they wait until you
+  raise Sets.
+- **Flow Smoothing** does nothing when Coherence is zero, so it's idle in
+  Blueprint, whose hatch is straight.
+- **White Line** and **Blueprint** need **Invert** on. Turn it off and their
+  light lines on dark paper print the picture as a negative.
 
 ---
 
@@ -109,7 +153,11 @@ grain. High settings see only the large shapes. The default, about 2.6 px at
 **Flow Smoothing** — how far apart two pieces of structure must be before they
 may disagree about which way the plate runs. More smoothing gives longer,
 calmer sweeps. It also reduces the shearing described under *Known limits*.
-The default is about 4 px at 1080.
+The default is about 4 px at 1080. Before v0.1.1 the top of its range did
+little on a large composition (above about 0.73 at 1080p, and 0.56 at 4K),
+because the blur behind it stopped at 32 pixels. It now smooths by the amount
+it says at every size. Below those points nothing has changed, but a show
+saved above them will look calmer than it did.
 
 **Coherence** — how strongly to trust the measured flow. The lines curve only
 where the picture has real structure. In plain areas such as a flat sky they
@@ -277,8 +325,10 @@ These figures are from macOS on Apple Silicon only, median of three runs:
 
 Most of the cost is the flow field at full resolution. The line spacing is
 worked out on a smaller buffer sized to the ruling, not to the frame, so it
-costs about the same at every resolution. No timings have been taken on
-Windows.
+costs about the same at every resolution. v0.1.1's fix to the top of Flow
+Smoothing takes no more time than v0.1.0's blur did (about 4.3 to 4.8 ms a
+frame at 4K), but uses about 44 MB more graphics memory at 4K. No timings have
+been taken on Windows.
 
 ---
 
@@ -301,7 +351,7 @@ Windows.
   driver smoothly filters a high-precision texture. Desktop OpenGL has
   supported this for years, but nothing checks it. If a driver fails here,
   lines would stair-step every few pixels.
-- **No presets and no OpenFX version** in this release.
+- **No OpenFX version** in this release.
 - **There's a browser demo** at [intaglio-demo.stoatworks-labs.com](https://intaglio-demo.stoatworks-labs.com).
   It's a port to a web page rather than the plugin itself: the shaders run in WebGL2
   and any CPU half is rewritten in JavaScript. The page lists what it doesn't

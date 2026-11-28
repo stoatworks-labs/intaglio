@@ -5,8 +5,10 @@ Arena/Avenue. It turns a clip into a ruled copper plate: tone is carried by the
 pitch and weight of the line, not by a grey. C++17 + GLSL 4.10, CMake,
 universal macOS `.bundle` and a Windows `.dll`. MIT. Public at
 `github.com/stoatworks-labs/intaglio` since 2026-09-23, **released at v0.1.0 on
-2026-09-23**, registered on the website and in stoatworks-backend; never loaded
-into Resolume on macOS. User guide: `docs/USER-GUIDE.md` (the only copy anyone
+2026-09-23**, registered on the website and in stoatworks-backend. v0.1.1 adds
+six presets in Resolume's own menu, takes Flow Smoothing past 32 texels and
+hands the host's GL state back; a local build of it has been loaded into Arena
+7.29 on macOS through Arena's REST API, never used in a show. User guide: `docs/USER-GUIDE.md` (the only copy anyone
 edits), rendered to `docs/USER-GUIDE.pdf` and to
 https://stoatworks-labs.com/software/intaglio/guide/ by the website's
 `build_guides.py`.
@@ -203,6 +205,18 @@ compile*. tinsel, rosette and graticule all call it; nib is the odd one out.
 `TINSEL_LOG_DIR` as its override variable, which is the same copy-paste going
 the other way.)
 
+**v0.1.0 made the log folder with a shell.** `Diag.cpp` ran
+`std::system( "mkdir -p '<path>'" )` from inside the host, and an apostrophe
+anywhere in the path (a home folder called O'Brien is enough) closed the quoted
+word early, so the folder was never made and the shader-compile message the
+log exists for went nowhere. It is `mkdir(2)` a component at a time now, as the
+Windows branch always was. `igtest --diag` makes one with an apostrophe and
+double quotes in its path (through `INTAGLIO_LOG_DIR`); it runs before any GL,
+in a process of its own, because `diag::init()` happens once per process and
+every other mode reaches it through `InitGL` first. The constructor's time is
+reported there, not asserted: Arena 7.29 tears one instance down on another
+thread while it builds the next, so a constructor has to take microseconds.
+
 **`distance` and `step` are GLSL built-ins**, and `patch`, `sample`, `input`,
 `output`, `filter`, `common`, `active`, `half`, `layout` and `flat` are
 reserved words. `patch` is a natural name in a plugin about ruled lines — it is
@@ -222,10 +236,11 @@ what keeps the coverage exactly `2w/pitch` at any Taper and what closes the
 plate at the top of the range.
 
 **`ScopedFBOBinding` does not restore the viewport** (SDK `b1afaf9`). The host
-viewport is captured at the top of `ProcessOpenGL` and restored before the
-composite; without it the composite inherits the phase pass's viewport, which
-is a *quarter the size*, and in most viewers that reads as "blown out to white
-with a small picture in the corner" rather than as a viewport bug.
+viewport is captured at the top of `ProcessOpenGL` (by `HostGLState`, below)
+and the composite draws into it; without it the composite inherits the phase
+pass's viewport, which is a *quarter the size*, and in most viewers that reads
+as "blown out to white with a small picture in the corner" rather than as a
+viewport bug.
 
 **Every `ffglex::Scoped*` binding clears to 0 on scope exit — it does not
 restore.** `FFGLFBO::Initialise` sizes its colour texture under one of those,
@@ -233,6 +248,52 @@ so allocating a buffer silently unbinds the input texture. Everything is
 allocated in `ensureBuffers()` before anything binds. The symptom is the
 dangerous part: correct on every frame except the one that allocates — and the
 phase buffer reallocates whenever Line Pitch changes, which an operator drags.
+
+**…and so v0.1.0 handed the host zeros.** FFGL's rule is "default in, default
+out", and the `Scoped*` helpers are built on it; the fleet's rule, from Arena
+7.29, is "hand back what was found". Leaning on the helpers gave a host that
+kept its own program, vertex array, active unit or textures bound a row of
+zeros back, an allocation frame left the clear colour at `PassBuffer::Clear`'s
+transparent black, and a host that left blending on had it blend every pass
+into the last frame's buffer. `HostGLState` (Intaglio.cpp) now wraps `InitGL`
+and `ProcessOpenGL`: it reads the draw and read framebuffers, viewport,
+program, vertex array, array buffer, active unit, the textures on units 0 and
+1 and the clear colour on the way in, switches blend, scissor, depth test and
+culling off for the passes, and puts every one back on every way out, early
+returns included. `igtest --glstate`: v0.1.0 changed 38 items across loading
+and five frames; none now.
+
+**`PassBuffer::Ensure` and `GenerateMipmaps` bind on whichever texture unit is
+active**, and leave 0 bound there. Under a host that left unit 3 active, an
+allocation or a mip build would unbind the host's texture on unit 3, which no
+save of units 0 and 1 would put back. `HostGLState` makes unit 0 active on the
+way in, so they land on a unit it does restore. Only units 0 and 1 are saved
+because they are the only ones this plugin binds; `--glstate` checks four.
+
+**A fractional `textureLod` is a trilinear read, and it doubled the blur's cost
+at 4K.** Reading level `log2( stride )` looks like the exact answer, but a
+fractional level blends two levels, and on Apple Silicon it took a 4K frame
+from 4.2 ms to 7.5. `tensorBlurFor` rounds up to the first whole
+level at least the stride wide (with a 1e-4 allowance so a stride of exactly
+two stays on level 1), which costs what v0.1.0 did and widens the sigma by
+under one per cent.
+
+**A cap in texels is a large-raster bug, and a two-raster check misses it
+unless one raster reaches the cap.** v0.1.0's blur clamped to 32 taps, one a
+texel, so past a sigma of about 10.7 px it was cut short of three sigma. At
+270 lines Flow Smoothing never gets there; at 1080 it does from about 0.73, at
+4K from about 0.56. The same setting then smoothed a different fraction of the
+frame at every size, and the top of the control did little. `--flow` runs at
+960×540 and 480×270 with sigma at most 5.8 px, so nothing saw it.
+`--smoothing` measures 0.8, 0.9 and 1.0 at 1080 and 270, where v0.1.0 reads
+5.9%, 24% and 45% short.
+
+**Once the tensor has a mip chain, an implicit level is a coarse one.**
+nib's `flowAt` reads `texture()`. The phase pass reads the tensor into its
+reduced buffer, so with a chain present the implicit derivative picks a
+coarse level. `flowAt` now says level 0 outright, which is
+the third marked change to nib's shader text (the other two are the
+`sqrt( l1 - l2 )` return and the gradient taken at a scale).
 
 **`ffglex::FFGLFBO::Release()` leaks the colour texture** — it tests
 `depthBufferID` a second time where it plainly meant `colorTextureID`.
@@ -270,12 +331,17 @@ does, and `verify.sh` runs it.
     source/PassBuffer.*      FFGLFBO with tinsel's leak fix, three samplings.
     source/PluginEntry.cpp   the registration. See traps.
     source/Diag.*            a log file, for the shader that will not compile.
+    source/ArenaPresets.*    writes the presets into Resolume's menu (vendored).
+    presets/                 the Arena presets: arena.json and the built XML.
+    cmake/ArenaPresets.cmake compiles the XML in (vendored).
     tools/igtest/            the offline harness (drives the real classes).
     tools/sweep.py           no control is silently dead.
     tools/verify.sh          all of it.
 
 Pass chain: copy → tone (mipmapped) → tensor → tensorBlur×2 → **phase** →
-engrave → composite. Only the phase pass runs at a reduced size.
+engrave → composite. Only the phase pass runs at a reduced size. Both tensor
+buffers are mipmapped too, but the chain is built only when the blur's reach
+passes 32 texels and its taps read a coarser level.
 
 ### What is mirrored and what is not
 
@@ -321,6 +387,9 @@ listed under "assumed" below.
 `tools/sweep.py` on GitHub's macOS runner, which has no GPU, so the harness
 falls back to Apple's software renderer. All of them passed there with the
 tolerances below unchanged. The numbers in the table are still this machine's.
+`--smoothing`, `--glstate` and `--diag` came in v0.1.1 and are not in
+`ci.yml`'s list (its `--negative` now runs the smoothing case too); nothing has
+run them on the software renderer yet.
 
 | Check | Number | Where it comes from | Raster-sensitive? |
 | --- | --- | --- | --- |
@@ -337,9 +406,12 @@ tolerances below unchanged. The numbers in the table are still this machine's.
 | `--perpendicular` | 2° | The estimator is a Fourier response on a quarter-degree grid with a parabolic refinement, so its own resolution is under a tenth of a degree. What the tolerance allows for is the **flow field**, which `--flow` measures at about a degree on a noisy ring field; this card is clean and its orientation is constant, so a degree is generous and two is twice that. Fifteen times inside the 30° failure the check is built to catch. Measured 0.00° and 0.02°, agreeing to 0.02°. | Yes, run at 960×540 and 432×243, and required to agree to 1°. This is the check whose first version failed that agreement (1.85° against a 2° allowance) and led to the 8-bit-ramp trap above. |
 | `--crosshatch` angle | 1° | **The estimator's number, because the model's is zero**: on a flat field there is no structure, so the sets rule at exactly Angle Offset and Angle Offset + Cross Angle. Quarter-degree grid plus parabolic refinement is well under a tenth; the only thing that could shift a peak is the beat between the sets, which lands at 1.03× the pitch frequency at 51° for the angles used and is excluded by the 20° guard. Measured 0.00° at both rasters. | Yes, run at 960×540 and 432×243, and required to agree. |
 | `--crosshatch` single-set ratio | < 0.20 | A shape judgement rather than a measurement, and the gap is what makes it safe: one set's runner-up grating carries **0.002** of the peak and two sets' carries **1.000**, so the threshold sits a hundredfold from one side and fivefold from the other. | Measured at both rasters. |
-| `--negative` | must fail | Not a tolerance: five deliberately wrong models — a ruling 15% finer, the flow turned off, a flat weight curve, the sets 18° further apart, 99% weight instead of 100% — each required to make its check report a failure. A check that cannot fail is not a check, and the way a numeric check stops being able to fail is that a tolerance grows past the error it was meant to catch. All five detected. | Runs whatever the underlying check runs, so at two rasters where that check does. |
+| `--smoothing` | 3% | **The expectation** is the sigma `SmoothingFromParam` names times **0.9866**, the standard deviation of a Gaussian cut off at three sigma, which is the cut `tensorBlurFor` makes on purpose. It is read as the second moment of the blurred tensor's profile across a straight edge (Detail at its finest, so before the blur the profile is about a pixel wide): a vertical edge measures the horizontal pass, a horizontal one the vertical. **The tolerance** is what the measurement cannot remove: the edge's own width before the blur (about 0.37 px², 1.5% of the smallest sigma measured, 3.6 px at 270), the half-float tensor, and the mip level the spread taps read, which adds at most twice the stride squared to the variance, under 1% because the stride is at most 3 sigma over 32. Measured +0.7% to +1.6%. v0.1.0 reads 5.9%, 24% and 45% short at 0.8, 0.9 and 1.0, so the band is two, eight and fifteen times inside what it catches. | Yes: run at 1920×1080 and 480×270, at 0.8, 0.9 and 1.0, each pass, and the two rasters must also agree to 3% (measured 0.0% to 0.8%; v0.1.0 7%, 25% and 46% apart). |
+| `--negative` | must fail | Not a tolerance: six deliberately wrong models — a ruling 15% finer, the flow turned off, a flat weight curve, the sets 18° further apart, 99% weight instead of 100%, the flow expected 15% more blurred than Flow Smoothing names — each required to make its check report a failure. A check that cannot fail is not a check, and the way a numeric check stops being able to fail is that a tolerance grows past the error it was meant to catch. All six detected. | Runs whatever the underlying check runs, so at two rasters where that check does. |
+| `--glstate` | exact | No tolerance. The harness sets a host state as far from default as it can (its own framebuffers, viewport, program, vertex array, array buffer, textures on three units with the fourth active, blending, a clear colour, odd pack and unpack alignments, scissor, depth test and culling on) and reads 22 items back after `InitGL`, five frames (the first, which allocates and clears every buffer; a Line Pitch move that reallocates the phase buffer, checked to change the divisor; an input resize; two plain ones) and `DeInitGL`: none may change, and no GL error. Then three frames of the card under that state must be **byte-identical** to three under a clean one. v0.1.0 changed 38 items and 230005 of 230400 bytes. | Run at 320×180 and 256×144; it is state, not pixels, so raster does not come into it. |
+| `--diag` | exact | No tolerance: the log folder, with an apostrophe and double quotes in its path, must exist and hold the line written. The constructor's time is printed, not asserted (12 µs here). | No GL at all. |
 | `sweep.py` | exact equality | No tolerance at all: two renders of the same size with one parameter moved must differ in at least one byte of the PNG. | Runs at 480×270 only; a dead uniform is dead at any size. |
-| `--bench` | none | Reported, never asserted. A time is a property of the machine. | Reported at 720p, 1080p and 4K, with the phase buffer it used. |
+| `--bench` | none | Reported, never asserted. A time is a property of the machine. It honours `--set`, so the top of Flow Smoothing can be timed as well as the defaults. | Reported at 720p, 1080p and 4K, with the phase buffer it used. |
 
 ### What that pass changed
 
@@ -358,10 +430,10 @@ measured and says so.
 
 ## Decisions taken without asking
 
-- **No factory presets.** The spec's control list has none and the checks do
-  not need them. Adding the preset machinery would have meant importing the
-  host-echo problem tinsel solved for the fleet, for a table nobody has written
-  yet.
+- **Presets live in Resolume's own menu, not in a Preset control** (v0.1.1).
+  v0.1.0 shipped none: an in-plugin Preset choice would have meant importing
+  the host-echo problem tinsel solved for the fleet. Arena's own preset files
+  need none of that; see *Arena-native presets* below.
 - **No temporal filter, and `SetTimeSupported( false )`.** There is no
   Stability control in the spec and the plate is a pure function of the frame,
   so the plugin holds no history at all — no ping-pong buffers, and nothing for
@@ -393,6 +465,58 @@ measured and says so.
 
 ---
 
+## Arena-native presets (v0.1.1)
+
+Six presets in Resolume's own preset menu, written by the plugin itself the
+first time Arena or Avenue loads it, into
+`Documents/Resolume <Edition>/Presets/Video Effects/SW Intaglio/`, before
+Resolume reads that folder at startup. The machinery is the fleet kit in
+`stoatworks-backend/resolume-presets/` (its README is the reference); this repo
+carries vendored copies and data:
+
+- `source/ArenaPresets.{h,cpp}` and `cmake/ArenaPresets.cmake` are **vendored**
+  (MIT). Fix them in the backend and re-run its `sync.sh`, never the copies.
+- `presets/arena.json` is the source, hand-written, by control name.
+  `presets/arena-schema.json` is harvested from a running Arena by
+  `arena_presets.py harvest`. `presets/arena/Video Effects/SW Intaglio/*.xml`
+  is built from the two by `arena_presets.py build .` and **committed**: the
+  plugin's build needs nothing but CMake, which compiles the XML in under the
+  ledger key `IG01`.
+- `installBundled()` runs at the end of the constructor, once per process
+  (`std::call_once`), at Arena's plugin scan. Outside Arena and Avenue it
+  writes and logs nothing, so igtest's constructors stay silent.
+  `STOATWORKS_ARENA_PRESETS=off` stops it, with one log line. In Resolume its
+  one summary line, written only when it installs or updates something, goes
+  through `presetLog`, which calls `diag::init()` first, so it can open the
+  log before `InitGL` does.
+- The ledger (`~/Library/Application Support/Stoatworks/arena-presets/IG01-<edition>.txt`,
+  `%APPDATA%\Stoatworks\arena-presets\` on Windows) is what lets it replace
+  only a preset it wrote and nobody edited. A preset the user edited keeps the
+  edit, one the user deleted stays deleted, and deleting the whole `SW Intaglio`
+  folder brings them all back. Once the ledger says this set is installed it
+  costs one small file read and logs nothing.
+- `keep`: Opacity, Detect On and Detail (they depend on the footage), Angle
+  Offset (the operator's angle; the cross-hatch follows it) and Mix. No preset
+  stores them.
+
+The six: Steel Engraving, Banknote Green, Drypoint, Woodcut, White Line,
+Blueprint. Three things a preset author needs to know about the controls:
+Cross Angle and the Engage controls only act at Sets 2 or 3, so Woodcut's
+(Sets 1) do nothing until Sets is raised; Flow Smoothing does nothing at
+Coherence 0, so Blueprint's is inert; and White Line and Blueprint need Invert
+on, or the light lines on dark paper print the picture as a negative.
+
+To change a preset: edit `arena.json`, run `arena_presets.py build .` from the
+repo (the kit is `~/Projects/infrastructure/stoatworks-backend/resolume-presets/arena_presets.py`),
+and build: each XML is a configure dependency, so the next build reconfigures
+CMake and compiles the new bytes in. Then reinstall, restart Arena and run
+`arena_presets.py check` against it. `tools/verify.sh`'s "Arena presets" step
+runs `arena_presets.py build . --check` and fails if the committed XML is not
+what `arena.json` says; without the backend checkout (or `ARENA_PRESETS_KIT`)
+it skips and says the XML is unchecked.
+
+---
+
 ## What is genuinely verified, and what is assumed
 
 **Verified, by measurement, on this machine (Apple Silicon, macOS 26.4.1):**
@@ -402,17 +526,28 @@ a plist whose version agrees with `CMakeLists.txt` and with
 reading `SW Intaglio` / `IG01` / effect out of it the way a host does, with
 all five control groups plus About in the order `Controls.h` declares them.
 
-**Verified on GitHub (2026-09-23):** every check in the table above except
-`--bench`, and the control sweep, passed on the GPU-less macOS runner (Apple's
-software renderer); the Windows x64 DLL compiled with MSVC in `release.yml`.
+**Verified on GitHub (2026-09-23):** every check in the table above that
+existed then (all but `--bench`, and `--smoothing`, `--glstate` and `--diag`,
+which came in v0.1.1), and the control sweep, passed on the GPU-less macOS
+runner (Apple's software renderer); the Windows x64 DLL compiled with MSVC in
+`release.yml`.
 
-**Windows, in Resolume Arena 7.27.1** (win-lab, llvmpipe, 2026-09-23): a CI build passed the fleet's Arena gate 9 of 9 — loads, registers as `SW Intaglio` / `IG01` / effect, all 31 host parameters as declared, renders, and all 26 probed controls move the picture.
+**macOS, in Resolume Arena 7.29** (Apple M4 Max, a local build of v0.1.1,
+driven through Arena's REST API): all six presets are listed in the effect's
+preset menu and each recalls exactly the values `presets/arena.json` gives.
+They were drawn on a still test card, so this says nothing about moving
+video in Resolume; `tools/verify.sh` passes on the same build.
+
+**Windows, v0.1.1:** WINDOWS_PENDING
+
+**Windows, in Resolume Arena 7.27.1** (win-lab, llvmpipe, 2026-09-23): a CI build of v0.1.0 passed the fleet's Arena gate 9 of 9 — loads, registers as `SW Intaglio` / `IG01` / effect, all 31 host parameters as declared, renders, and all 26 probed controls move the picture.
 
 **Assumed, or not done:**
 
-- **Never loaded into Resolume on macOS.** How the parameters present — whether the two
-  colour triples show as swatches, whether five groups read sensibly in the
-  inspector — is untested.
+- **On macOS, only the REST-driven Arena run above.** How the parameters
+  present — whether the two colour triples show as swatches, whether five
+  groups read sensibly in the inspector — has not been looked at, and the
+  plugin has never been used in a show.
 - **32-bit float textures are assumed to be linearly filterable.** The phase
   buffer is `GL_RG32F` read with `GL_LINEAR`, which desktop GL has supported
   since 3.0, but the specification lets an implementation approximate the
@@ -434,7 +569,10 @@ software renderer); the Windows x64 DLL compiled with MSVC in `release.yml`.
   only that they are alive and do not disturb the thing that is measured.
 - **The 4K figure is 4.57 ms**, 28% of a 60 fps frame. The phase pass is
   roughly constant with resolution, so most of that is the full-resolution
-  tensor and blur. It is the number to watch if the chain grows.
+  tensor and blur. It is the number to watch if the chain grows. v0.1.1's
+  wider blur costs about the same (4.3 to 4.8 ms at 4K), because the spread
+  taps read a whole mip level; the two tensor chains take about 44 MB more
+  memory at 4K.
 
 ---
 
@@ -456,27 +594,25 @@ compares all nine character for character and checks the assembly order on both
 sides; `tools/verify.sh` runs it.
 
 **What is a port, checked by a reader and nothing else.** Every
-`...FromParam` in `Controls.cpp`, and `PitchPixels`, `PhaseDivisor`, `tapsFor`,
-`pow2AtMost` and `pow2AtLeast` from `Intaglio.cpp`, with the uniforms
-`ProcessOpenGL()` sets. They are done in JavaScript doubles where the plugin
-uses floats. Checked once by hand against the figures in this file: a 59-line
-plate sizes a 320×180 phase buffer at 720p and 480×270 at 4K, as the plugin
-does.
+`...FromParam` in `Controls.cpp`, and `PitchPixels`, `PhaseDivisor`,
+`tensorBlurFor`, `pow2AtMost` and `pow2AtLeast` from `Intaglio.cpp`, with the
+uniforms `ProcessOpenGL()` sets. They are done in JavaScript doubles where the
+plugin uses floats. Checked once by hand against the figures in this file: a
+59-line plate sizes a 320×180 phase buffer at 720p and 480×270 at 4K, as the
+plugin does. The page carries the v0.1.1 Flow Smoothing fix: its tensor
+buffers are mipmapped and it builds their chain when the blur's reach passes
+32 texels, as the plugin does.
 
 **What the page leaves out.** The About block (a text line and four buttons that
 open a browser). There is no audio caveat, because the plugin has no audio path,
 and nothing temporal, because it declares `SetTimeSupported( false )`.
 
 **Decided without asking.** The clip list starts on the synthetic scene and then
-the ramps — the flat panels are what separate this plugin from nib. The presets
-are the page's own (the plugin ships none) and are plain parameter values. A
-line under the canvas reports the ruling and the phase buffer the page sized
-from it, because that sizing is the plugin's least visible decision.
-
-**Left stale on purpose.** `docs/USER-GUIDE.md` still says there is no browser
-demo. The guide is rendered to a PDF and to the website by `build_guides.py`,
-which is a release chore rather than a demo one; correct it at the next guide
-sync.
+the ramps — the flat panels are what separate this plugin from nib. The page's
+presets are its own, not the six in Resolume's menu, and are plain parameter
+values. A line under the canvas reports the ruling and the
+phase buffer the page sized from it, because that sizing is the plugin's least
+visible decision.
 
 Deploy with `cf-run npx wrangler deploy` from the repo root; there is no build
 step. Verify by content, not by status code:

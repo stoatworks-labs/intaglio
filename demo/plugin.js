@@ -936,8 +936,9 @@ const demo = mountDemo({
 
   sources: ['scene', 'ramp', 'grid', 'alpha', 'spot', 'bars', 'detail'],
 
-  // The plugin ships no factory presets, so these are the page's own —
-  // expressed entirely in the plugin's parameters and reachable with the sliders.
+  // The page's own presets, not the plugin's: its Arena presets live in
+  // presets/arena.json and are Resolume's. These are expressed entirely in the
+  // plugin's parameters and reachable with the sliders.
   presets: {
     'Plain global hatch (Coherence 0)': { coherence: 0 },
     'One set only': { sets: 0 },

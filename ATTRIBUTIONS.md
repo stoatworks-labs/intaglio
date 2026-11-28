@@ -16,7 +16,7 @@ Someone else solved this first, and this project would not exist in its current 
 Licence: MIT  
 Copyright: Stoatworks Labs
 
-The structure tensor pass, the tensor blur and the eigen decomposition in the flow library are copied from nib, not re-derived. A second eigen decomposition would be a second thing to get wrong, and 'obeys the same flow field as nib' is a claim this plugin makes. nib's own flow measurement is re-run against this repo's copy. Two changes, both marked in the source: flowAt also returns sqrt(l1 - l2), and the ruling is steered by that rather than by nib's scale-free anisotropy; and the gradient is taken at a scale, off a mip chain, so that Detail can move it.
+The structure tensor pass, the tensor blur and the eigen decomposition in the flow library are copied from nib, not re-derived. A second eigen decomposition would be a second thing to get wrong, and 'obeys the same flow field as nib' is a claim this plugin makes. nib's own flow measurement is re-run against this repo's copy. Three changes, all marked in the source: flowAt also returns sqrt(l1 - l2), and the ruling is steered by that rather than by nib's scale-free anisotropy; the gradient is taken at a scale, off a mip chain, so that Detail can move it; and the tensor blur spreads its 32 taps over a whole mip level of the tensor when Flow Smoothing asks for more than 32 texels, so flowAt reads level 0 explicitly.
 
 ### PassBuffer, diagnostics, build and harness shape — Stoatworks tinsel
 

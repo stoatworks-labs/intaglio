@@ -22,7 +22,8 @@ anything about how the hatch sets combine.
 
 ## Verify
 - Everything: `tools/verify.sh` (~20 s: fresh universal build, every check, the
-  sweep, lipo, plist, ad-hoc signature, `oxbow probe`)
+  host checks, the sweep, the Arena presets, lipo, plist, ad-hoc signature,
+  `oxbow probe`)
 - **The ruling**: `./build/igtest --pitch` — lines counted across a flat field
   against width over pitch, at two rasters, which must agree exactly.
 - **The weight curve**: `./build/igtest --weight` — coverage at five tones, plus
@@ -32,10 +33,23 @@ anything about how the hatch sets combine.
 - **The angles**: `./build/igtest --perpendicular` and `--crosshatch`.
 - **The flow field**: `./build/igtest --flow` — nib's measurement, re-run
   against this repo's copy of the shader.
+- **Flow Smoothing**: `./build/igtest --smoothing` — the blurred tensor's sigma
+  measured across an edge at 0.8, 0.9 and 1.0, at 1920×1080 and 480×270,
+  against the sigma the control names (3%), and the two rasters must agree.
+  v0.1.0's blur stopped at 32 texels and fails it.
 - **The checks can fail**: `./build/igtest --negative` — every check above run
-  against a deliberately wrong model, and required to fail.
+  against a deliberately wrong model (six of them), and required to fail.
+- **The host's GL state**: `./build/igtest --glstate` — 22 items handed back as
+  found after InitGL, five frames and DeInitGL, and a host that left blending
+  on doesn't reach the picture.
+- **The log folder**: `./build/igtest --diag` — made without a shell, with an
+  apostrophe and double quotes in its path. Runs before any GL, in a process
+  of its own (`diag::init()` happens once per process).
 - No dead controls: `python3 tools/sweep.py`
-- Render cost: `./build/igtest --bench`
+- Render cost: `./build/igtest --bench`; it honours `--set`, so a worst case
+  can be timed (`--bench --set "Flow Smoothing=1"`)
+- The Arena presets are current: `python3 <kit>/arena_presets.py build . --check`
+  (verify.sh's "Arena presets" step; skipped when the kit isn't checked out)
 - The browser demo still runs the plugin's GLSL: `python3 demo/tools/check_shaders.py`
 - Universal + exports: `lipo -archs` and `nm -gU … | grep _plugMain` — never
   trust the build log for either.
@@ -74,6 +88,30 @@ anything about how the hatch sets combine.
   host can instantiate the plugin at all.
 - `intaglio_core` is an OBJECT library, not STATIC — the plugin registers itself
   from a file-scope constructor nothing references by name.
+- **Hand the host's GL state back; don't lean on `ffglex::Scoped*`**, which
+  reset to 0 rather than restore. `HostGLState` (Intaglio.cpp) wraps InitGL
+  and ProcessOpenGL: it saves the framebuffers, viewport, program, vertex
+  array, array buffer, active unit, the textures on units 0 and 1 and the
+  clear colour, switches blend, scissor, depth test and culling off for the
+  passes, and puts all of it back. It makes unit 0 active on the way in,
+  because `PassBuffer::Ensure` and `GenerateMipmaps` bind on whichever unit is
+  active. `igtest --glstate` is the check.
+- **The tensor blur reads whole mip levels.** Past 32 texels of reach
+  `tensorBlurFor` spreads its 32 taps out and reads the first whole level at
+  least the stride wide. Never a fractional `textureLod`: that's a trilinear
+  read, and it doubled the blur's cost at 4K on Apple Silicon.
+- Arena presets: `presets/arena.json` (hand-written; `keep` lists Opacity,
+  Detect On, Detail, Angle Offset and Mix) → `python3 <kit>/arena_presets.py
+  build .` → committed `presets/arena/Video Effects/SW Intaglio/*.xml` →
+  compiled in by `cmake/ArenaPresets.cmake` (each XML is a configure
+  dependency, so the next build reconfigures). The kit is
+  `~/Projects/infrastructure/stoatworks-backend/resolume-presets/`
+  (`ARENA_PRESETS_KIT` overrides); `presets/arena-schema.json` is harvested
+  from a running Arena by `arena_presets.py harvest`. `source/ArenaPresets.*`
+  and `cmake/ArenaPresets.cmake` are vendored: fix them in the backend, then
+  `sync.sh`. `installBundled()` runs at the end of the constructor, once per
+  process, and does nothing outside Arena/Avenue; `STOATWORKS_ARENA_PRESETS=off`
+  stops it.
 - macOS build must be universal. Verify with `lipo`, never the build log.
 - 30 parameters (`./build/igtest --list`): 25 controls, then the five-entry
   About block (About, User guide, Project page, Source on GitHub, Support the
@@ -96,17 +134,25 @@ anything about how the hatch sets combine.
   --crosshatch --negative` and `tools/sweep.py` all passed there on
   2026-09-23. The Windows x64 DLL has been compiled with MSVC by `release.yml`.
   The Windows Arena result is recorded in README Status and AGENTS.md.
+- v0.1.1: six presets in Resolume's own menu, Flow Smoothing past 32 texels,
+  the host's GL state handed back, the log folder made without a shell. On
+  macOS it was loaded into Arena 7.29 on an Apple M4 Max (a local build,
+  driven through Arena's REST API): all six presets listed and recalled
+  exactly, drawn on a still test card. `tools/verify.sh` passes. Windows:
+  WINDOWS_PENDING
 
 ## Not done yet
-- Never loaded into Resolume on macOS; no OFX port. No factory
-  presets. Never built on Linux; the universal build has never run on an Intel
-  Mac; render cost is measured on macOS (Apple Silicon) only.
+- On macOS, only the REST-driven Arena 7.29 run above: never used in a show,
+  and never seen on moving video in Resolume. No OFX port. Never built on
+  Linux; the universal build has never run on an Intel Mac; render cost is
+  measured on macOS (Apple Silicon) only.
 
 ## Browser demo
 
 `demo/` is the page at **intaglio-demo.stoatworks-labs.com**: the plugin's own
-seven passes, copied across unedited, plus a hand port of `Controls.cpp` and the
-buffer sizing in `Intaglio.cpp`. The kit in `demo/vendor/` is vendored from
+seven passes, copied across unedited, plus a hand port of `Controls.cpp`, the
+buffer sizing and `tensorBlurFor` in `Intaglio.cpp` (so the page carries the
+v0.1.1 Flow Smoothing fix). The kit in `demo/vendor/` is vendored from
 `infrastructure/stoatworks-backend/resolume-demo/` by its `sync.sh` — fix a kit
 bug THERE, never here. There is no build step; `cf-run npx wrangler deploy` from
 the repo root uploads `demo/` as it stands, and the page is verified by content
@@ -123,4 +169,8 @@ vendor/renderer next to it.
     ~/Library/Logs/intaglio/intaglio.YYYY-MM-DD.log
 
 `InitGL` calls `diag::init()` before anything else. **nib does not**, which is
-why nib's log has never been written — see AGENTS.md.
+why nib's log has never been written — see AGENTS.md. In Resolume the preset
+installer's one line (written only when it installs or updates something) can
+open the log earlier, from the constructor. The folder is made with `mkdir(2)`,
+never a shell (v0.1.0's `mkdir -p '<path>'` broke on an apostrophe in the
+path); `INTAGLIO_LOG_DIR` overrides it, and `igtest --diag` checks it.
