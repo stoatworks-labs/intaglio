@@ -1,5 +1,6 @@
 #include "Intaglio.h"
 
+#include "ArenaPresets.h"
 #include "Diag.h"
 
 //FFGLSDK.h includes every other scoped binding and omits this one (SDK
@@ -28,15 +29,146 @@ std::string glStringOrUnknown( GLenum name )
 	return value ? reinterpret_cast< const char* >( value ) : "unknown";
 }
 
+/// The host's GL state, read on the way in and handed back on the way out.
+///
+/// FFGL's own rule is "default in, default out", and the SDK's `Scoped*`
+/// bindings are built on it: every one clears to 0 on exit rather than
+/// restoring. The fleet's rule, from Resolume Arena 7.29, is "hand back what
+/// was found" -- so v0.1.0, which leaned on the scoped bindings, gave a host
+/// that kept its own program, vertex array, active unit or textures bound
+/// back zeros instead, and an allocation frame left the clear colour at
+/// PassBuffer::Clear's transparent black. `igtest --glstate` is the check.
+///
+/// It also turns off, for the duration, the four switches that would corrupt
+/// a pass if a host left one on: every pass here overwrites a whole buffer,
+/// so blending would mix the last frame's buffer into this one, and a scissor,
+/// a depth test or a cull could cut a pass short. With FFGL's default state
+/// all four are off already, and nothing changes.
+///
+/// Units 0 and 1 are the only ones handed back because they are the only ones
+/// this plugin binds: capturing makes unit 0 active, so the allocations
+/// and the mip build -- which bind on whichever unit is active -- land there
+/// too, and never on the host's.
+class HostGLState
+{
+public:
+	HostGLState()
+	{
+		glGetIntegerv( GL_DRAW_FRAMEBUFFER_BINDING, &drawFramebuffer );
+		glGetIntegerv( GL_READ_FRAMEBUFFER_BINDING, &readFramebuffer );
+		glGetIntegerv( GL_VIEWPORT, viewport );
+		glGetIntegerv( GL_CURRENT_PROGRAM, &program );
+		glGetIntegerv( GL_VERTEX_ARRAY_BINDING, &vertexArray );
+		glGetIntegerv( GL_ARRAY_BUFFER_BINDING, &arrayBuffer );
+		glGetIntegerv( GL_ACTIVE_TEXTURE, &activeUnit );
+		for( int unit = 0; unit < kUnits; ++unit )
+		{
+			glActiveTexture( static_cast< GLenum >( GL_TEXTURE0 + unit ) );
+			glGetIntegerv( GL_TEXTURE_BINDING_2D, &texture[ unit ] );
+		}
+		glGetFloatv( GL_COLOR_CLEAR_VALUE, clearColour );
+		blend   = glIsEnabled( GL_BLEND );
+		scissor = glIsEnabled( GL_SCISSOR_TEST );
+		depth   = glIsEnabled( GL_DEPTH_TEST );
+		cull    = glIsEnabled( GL_CULL_FACE );
+
+		glDisable( GL_BLEND );
+		glDisable( GL_SCISSOR_TEST );
+		glDisable( GL_DEPTH_TEST );
+		glDisable( GL_CULL_FACE );
+		glActiveTexture( GL_TEXTURE0 );
+	}
+
+	~HostGLState()
+	{
+		glBindVertexArray( static_cast< GLuint >( vertexArray ) );
+		glBindBuffer( GL_ARRAY_BUFFER, static_cast< GLuint >( arrayBuffer ) );
+		glUseProgram( static_cast< GLuint >( program ) );
+		for( int unit = kUnits - 1; unit >= 0; --unit )
+		{
+			glActiveTexture( static_cast< GLenum >( GL_TEXTURE0 + unit ) );
+			glBindTexture( GL_TEXTURE_2D, static_cast< GLuint >( texture[ unit ] ) );
+		}
+		glActiveTexture( static_cast< GLenum >( activeUnit ) );
+		glBindFramebuffer( GL_DRAW_FRAMEBUFFER, static_cast< GLuint >( drawFramebuffer ) );
+		glBindFramebuffer( GL_READ_FRAMEBUFFER, static_cast< GLuint >( readFramebuffer ) );
+		glViewport( viewport[ 0 ], viewport[ 1 ], viewport[ 2 ], viewport[ 3 ] );
+		glClearColor( clearColour[ 0 ], clearColour[ 1 ], clearColour[ 2 ], clearColour[ 3 ] );
+		setEnabled( GL_BLEND, blend );
+		setEnabled( GL_SCISSOR_TEST, scissor );
+		setEnabled( GL_DEPTH_TEST, depth );
+		setEnabled( GL_CULL_FACE, cull );
+	}
+
+	HostGLState( const HostGLState& )            = delete;
+	HostGLState& operator=( const HostGLState& ) = delete;
+
+	/// The host's viewport, which the composite draws into.
+	GLint viewport[ 4 ] = {};
+
+private:
+	static constexpr int kUnits = 2;
+
+	static void setEnabled( GLenum capability, GLboolean on )
+	{
+		if( on )
+			glEnable( capability );
+		else
+			glDisable( capability );
+	}
+
+	GLint drawFramebuffer = 0;
+	GLint readFramebuffer = 0;
+	GLint program         = 0;
+	GLint vertexArray     = 0;
+	GLint arrayBuffer     = 0;
+	GLint activeUnit      = GL_TEXTURE0;
+	GLint texture[ kUnits ] = {};
+	GLfloat clearColour[ 4 ] = {};
+	GLboolean blend   = GL_FALSE;
+	GLboolean scissor = GL_FALSE;
+	GLboolean depth   = GL_FALSE;
+	GLboolean cull    = GL_FALSE;
+};
+
 const char* const kSourceNames[] = { "Luma", "Red", "Green", "Blue", "Saturation" };
 const char* const kSetsNames[]   = { "1", "2", "3" };
 
-/// Taps needed to cover a Gaussian out to where it stops contributing. Three
-/// sigma is the usual answer and is not arbitrary: past it the weight is under
-/// 1.2%, which is below the quantisation of the buffers being summed.
-int tapsFor( float sigma )
+/// How the tensor blur covers a Gaussian out to where it stops contributing.
+/// Three sigma is the usual answer and is not arbitrary: past it the weight is
+/// under 1.2%, which is below the quantisation of the buffers being summed.
+///
+/// Up to kMaxTaps texels of reach that is one tap a texel, read off level 0 --
+/// exactly v0.1.0's blur, so nothing below the cap changes. Past it the taps
+/// spread out to `stride` texels apart and read the first whole mip level
+/// whose texels are at least that wide, so no texel between two taps is
+/// skipped. A whole level, not log2( stride ): a fractional one is a trilinear
+/// read, and at 4K that doubled the cost of the blur (4.2 ms a frame became
+/// 7.5). The coarser level widens the sigma by under one per cent: a level at
+/// most twice the stride, read by both passes, adds at most twice the stride
+/// squared to the variance, and the stride is never more than 3 sigma over 32.
+/// v0.1.0 clamped the taps instead and cut the Gaussian off at 32 texels: at
+/// 1080 Flow Smoothing reaches that at about 0.73 and at 4K at about 0.56, so
+/// the top of the control did little, and the same setting smoothed the flow
+/// by a different fraction of the frame at every raster.
+/// `igtest --smoothing` is the check.
+struct TensorBlur
 {
-	return std::clamp( static_cast< int >( std::ceil( sigma * 3.0f ) ), 1, kMaxTaps );
+	int taps;
+	float stride;
+	float lod;
+};
+
+TensorBlur tensorBlurFor( float sigma )
+{
+	const float reach = sigma * 3.0f;
+	if( reach <= static_cast< float >( kMaxTaps ) )
+		return { std::clamp( static_cast< int >( std::ceil( reach ) ), 1, kMaxTaps ), 1.0f, 0.0f };
+
+	//The small allowance keeps a stride of exactly two on level 1 rather than
+	//letting a rounding error in log2 push it to level 2.
+	const float stride = reach / static_cast< float >( kMaxTaps );
+	return { kMaxTaps, stride, std::max( std::ceil( std::log2( stride ) - 1e-4f ), 0.0f ) };
 }
 
 int pow2AtMost( float value )
@@ -103,6 +235,18 @@ int IntaglioPlugin::PhaseDivisor( float pitchPx, int pictureWidth, int pictureHe
 }
 
 //---------------------------------------------------------------------------
+namespace
+{
+// The preset installer logs once, from the first constructor in Resolume, which
+// can come before InitGL has opened the log: open it here (idempotent, and
+// mkdir(2) rather than a shell) rather than lose the line.
+void presetLog( const std::string& message )
+{
+	diag::init();
+	diag::info( message );
+}
+} // namespace
+
 IntaglioPlugin::IntaglioPlugin()
 {
 	SetMinInputs( 1 );
@@ -225,12 +369,22 @@ IntaglioPlugin::IntaglioPlugin()
 	}
 	for( unsigned int id = PT_ABOUT_TEXT; id < PT_COUNT; ++id )
 		SetParamGroup( id, "About" );
+
+	// Resolume's own preset menu: write the bundled presets into its preset
+	// folder before Arena reads it. Once per process, at Arena's plugin scan
+	// (the one constructor that has no instance being torn down beside it),
+	// and nothing outside Resolume. Its one log line opens the log early.
+	stoatworks::arena_presets::installBundled( &presetLog );
 }
 
 //---------------------------------------------------------------------------
 FFResult IntaglioPlugin::InitGL( const FFGLViewportStruct* vp )
 {
 	diag::init();
+
+	//The quad's set-up binds a vertex array and a buffer under scoped
+	//bindings, which hand back zeros. See HostGLState.
+	const HostGLState host;
 
 	//The GL strings first, and unconditionally: when a shader will not compile
 	//it is almost always the driver or the GL version, and knowing which
@@ -304,8 +458,11 @@ bool IntaglioPlugin::ensureBuffers( GLsizei width, GLsizei height, GLsizei phase
 		//pixel -- a wide Sobel over an un-reduced texture is an aliased fine
 		//gradient, not a coarse one.
 		&& toneBuffer.Ensure( width, height, GL_R16F, PassBuffer::Sampling::Mipmapped )
-		&& tensorBuffer.Ensure( width, height, GL_RGBA16F, PassBuffer::Sampling::Linear )
-		&& tensorTemp.Ensure( width, height, GL_RGBA16F, PassBuffer::Sampling::Linear )
+		//Mipmapped too, for the blur: past kMaxTaps texels of reach its taps
+		//read a coarser level (tensorBlurFor). Every other reader asks for
+		//level 0 by name, so the chain is never seen anywhere else.
+		&& tensorBuffer.Ensure( width, height, GL_RGBA16F, PassBuffer::Sampling::Mipmapped )
+		&& tensorTemp.Ensure( width, height, GL_RGBA16F, PassBuffer::Sampling::Mipmapped )
 		&& phaseBuffer.Ensure( phaseWidth, phaseHeight, GL_RG32F, PassBuffer::Sampling::Linear )
 		&& inkBuffer.Ensure( width, height, GL_R16F, PassBuffer::Sampling::Linear );
 
@@ -330,13 +487,14 @@ FFResult IntaglioPlugin::ProcessOpenGL( ProcessOpenGLStruct* pgl )
 	if( width <= 0 || height <= 0 )
 		return FF_FAIL;
 
-	//The host's viewport, captured before anything rebinds it. ScopedFBOBinding
-	//restores the framebuffer but *not* the viewport (SDK b1afaf9), so without
-	//this the composite inherits whatever the last pass set -- which in most
-	//viewers reads as "blown out to white with a small picture in the corner"
-	//rather than as a viewport bug.
-	GLint hostViewport[ 4 ] = {};
-	glGetIntegerv( GL_VIEWPORT, hostViewport );
+	//The host's state, captured before anything rebinds it and handed back on
+	//every way out, early returns included. Its viewport is the one the
+	//composite draws into: ScopedFBOBinding restores the framebuffer but *not*
+	//the viewport (SDK b1afaf9), so without it the composite inherits whatever
+	//the last pass set -- which in most viewers reads as "blown out to white
+	//with a small picture in the corner" rather than as a viewport bug.
+	const HostGLState host;
+	const GLint* const hostViewport = host.viewport;
 
 	//-------------------------------------------------------------------
 	// Physical units. Every length is a fraction of the frame height, so the
@@ -424,7 +582,7 @@ FFResult IntaglioPlugin::ProcessOpenGL( ProcessOpenGLStruct* pgl )
 	// 4. Smooth it, separably. Horizontal into the temp, vertical back.
 	//-------------------------------------------------------------------
 	{
-		const int taps = tapsFor( smoothPx );
+		const TensorBlur blur = tensorBlurFor( smoothPx );
 
 		struct Axis
 		{
@@ -439,6 +597,12 @@ FFResult IntaglioPlugin::ProcessOpenGL( ProcessOpenGLStruct* pgl )
 
 		for( const Axis& axis : axes )
 		{
+			//A blur that reads a coarser level needs the chain built from what
+			//was just drawn. Below the cap it reads level 0 and the build is
+			//skipped, which is most of the travel at most rasters.
+			if( blur.lod > 0.0f )
+				axis.origin->GenerateMipmaps();
+
 			ScopedFBOBinding fbo( axis.target->GetGLID(), ScopedFBOBinding::RB_REVERT );
 			axis.target->ResizeViewPort();
 			ScopedShaderBinding shader( tensorBlurShader.GetGLID() );
@@ -448,7 +612,9 @@ FFResult IntaglioPlugin::ProcessOpenGL( ProcessOpenGLStruct* pgl )
 			tensorBlurShader.Set( "TensorTexture", 0 );
 			tensorBlurShader.Set( "Direction", axis.dx, axis.dy );
 			tensorBlurShader.Set( "Sigma", smoothPx );
-			tensorBlurShader.Set( "Taps", taps );
+			tensorBlurShader.Set( "Taps", blur.taps );
+			tensorBlurShader.Set( "Stride", blur.stride );
+			tensorBlurShader.Set( "Lod", blur.lod );
 			quad.Draw();
 		}
 	}

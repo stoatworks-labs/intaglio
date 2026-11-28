@@ -1,0 +1,171 @@
+{
+  "SW Intaglio": {
+    "kind": "effect",
+    "uid": "IG01",
+    "keep": [
+      "Opacity",
+      "Detect On",
+      "Detail",
+      "Angle Offset",
+      "Mix"
+    ],
+    "presets": [
+      {
+        "name": "Steel Engraving",
+        "params": {
+          "Flow Smoothing": 0.55,
+          "Coherence": 0.4,
+          "Line Pitch": 0.22,
+          "Weight Curve": 0.67,
+          "Min Weight": 0.0,
+          "Max Weight": 1.0,
+          "Taper": 0.15,
+          "Sets": "2",
+          "Cross Angle": 0.3333,
+          "Engage Threshold": 0.55,
+          "Engage Softness": 0.5,
+          "Ink": 0.03,
+          "Ink_Green": 0.03,
+          "Ink_Blue": 0.035,
+          "Paper": 0.97,
+          "Paper_Green": 0.96,
+          "Paper_Blue": 0.94,
+          "Plate Tone": 0.0,
+          "Bite": 0.1,
+          "Burr": 0.0,
+          "Invert": false
+        }
+      },
+      {
+        "name": "Banknote Green",
+        "params": {
+          "Flow Smoothing": 0.65,
+          "Coherence": 0.55,
+          "Line Pitch": 0.12,
+          "Weight Curve": 0.6,
+          "Min Weight": 0.05,
+          "Max Weight": 0.9,
+          "Taper": 0.05,
+          "Sets": "3",
+          "Cross Angle": 0.25,
+          "Engage Threshold": 0.45,
+          "Engage Softness": 0.4,
+          "Ink": 0.08,
+          "Ink_Green": 0.24,
+          "Ink_Blue": 0.17,
+          "Paper": 0.92,
+          "Paper_Green": 0.94,
+          "Paper_Blue": 0.88,
+          "Plate Tone": 0.0,
+          "Bite": 0.0,
+          "Burr": 0.0,
+          "Invert": false
+        }
+      },
+      {
+        "name": "Drypoint",
+        "params": {
+          "Flow Smoothing": 0.5,
+          "Coherence": 0.3,
+          "Line Pitch": 0.5,
+          "Weight Curve": 0.6,
+          "Min Weight": 0.0,
+          "Max Weight": 1.0,
+          "Taper": 0.6,
+          "Sets": "2",
+          "Cross Angle": 0.3333,
+          "Engage Threshold": 0.5,
+          "Engage Softness": 0.7,
+          "Ink": 0.07,
+          "Ink_Green": 0.05,
+          "Ink_Blue": 0.04,
+          "Paper": 0.95,
+          "Paper_Green": 0.92,
+          "Paper_Blue": 0.85,
+          "Plate Tone": 0.4,
+          "Bite": 0.6,
+          "Burr": 0.9,
+          "Invert": false
+        }
+      },
+      {
+        "name": "Woodcut",
+        "params": {
+          "Flow Smoothing": 0.75,
+          "Coherence": 0.65,
+          "Line Pitch": 0.72,
+          "Weight Curve": 0.5,
+          "Min Weight": 0.0,
+          "Max Weight": 1.0,
+          "Taper": 0.0,
+          "Sets": "1",
+          "Cross Angle": 0.3333,
+          "Engage Threshold": 0.52,
+          "Engage Softness": 0.64,
+          "Ink": 0.02,
+          "Ink_Green": 0.02,
+          "Ink_Blue": 0.02,
+          "Paper": 0.96,
+          "Paper_Green": 0.95,
+          "Paper_Blue": 0.91,
+          "Plate Tone": 0.0,
+          "Bite": 0.35,
+          "Burr": 0.0,
+          "Invert": false
+        }
+      },
+      {
+        "name": "White Line",
+        "params": {
+          "Flow Smoothing": 0.5,
+          "Coherence": 0.35,
+          "Line Pitch": 0.4,
+          "Weight Curve": 0.67,
+          "Min Weight": 0.0,
+          "Max Weight": 1.0,
+          "Taper": 0.25,
+          "Sets": "2",
+          "Cross Angle": 0.5,
+          "Engage Threshold": 0.6,
+          "Engage Softness": 0.5,
+          "Ink": 0.92,
+          "Ink_Green": 0.9,
+          "Ink_Blue": 0.84,
+          "Paper": 0.04,
+          "Paper_Green": 0.04,
+          "Paper_Blue": 0.05,
+          "Plate Tone": 0.0,
+          "Bite": 0.15,
+          "Burr": 0.0,
+          "Invert": true
+        }
+      },
+      {
+        "name": "Blueprint",
+        "params": {
+          "Flow Smoothing": 0.5,
+          "Coherence": 0.0,
+          "Line Pitch": 0.35,
+          "Weight Curve": 0.5,
+          "Min Weight": 0.0,
+          "Max Weight": 0.85,
+          "Taper": 0.0,
+          "Sets": "2",
+          "Cross Angle": 0.5,
+          "Engage Threshold": 0.55,
+          "Engage Softness": 0.3,
+          "Ink": 0.92,
+          "Ink_Green": 0.95,
+          "Ink_Blue": 1.0,
+          "Paper": 0.06,
+          "Paper_Green": 0.18,
+          "Paper_Blue": 0.42,
+          "Plate Tone": 0.0,
+          "Bite": 0.0,
+          "Burr": 0.0,
+          "Invert": true
+        }
+      }
+    ]
+  }
+}

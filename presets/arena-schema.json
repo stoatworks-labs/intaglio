@@ -1,0 +1,212 @@
+{
+  "SW Intaglio": {
+    "uid": "IG01",
+    "kind": "effect",
+    "harvested_from": "Arena 7.29.0",
+    "params": [
+      {
+        "name": "Opacity",
+        "type": "range",
+        "min": 0.0,
+        "max": 1.0,
+        "default": 1.0,
+        "drywet": true
+      },
+      {
+        "name": "Detect On",
+        "type": "choice",
+        "options": [
+          "Luma",
+          "Red",
+          "Green",
+          "Blue",
+          "Saturation"
+        ],
+        "default": "Luma",
+        "values": [
+          0.0,
+          1.0,
+          2.0,
+          3.0,
+          4.0
+        ],
+        "default_value": 0.0
+      },
+      {
+        "name": "Detail",
+        "type": "range",
+        "min": 0.0,
+        "max": 1.0,
+        "default": 0.44999998807907104
+      },
+      {
+        "name": "Flow Smoothing",
+        "type": "range",
+        "min": 0.0,
+        "max": 1.0,
+        "default": 0.5
+      },
+      {
+        "name": "Coherence",
+        "type": "range",
+        "min": 0.0,
+        "max": 1.0,
+        "default": 0.30000001192092896
+      },
+      {
+        "name": "Angle Offset",
+        "type": "range",
+        "min": 0.0,
+        "max": 1.0,
+        "default": 0.25
+      },
+      {
+        "name": "Line Pitch",
+        "type": "range",
+        "min": 0.0,
+        "max": 1.0,
+        "default": 0.3799999952316284
+      },
+      {
+        "name": "Weight Curve",
+        "type": "range",
+        "min": 0.0,
+        "max": 1.0,
+        "default": 0.6700000166893005
+      },
+      {
+        "name": "Min Weight",
+        "type": "range",
+        "min": 0.0,
+        "max": 1.0,
+        "default": 0.0
+      },
+      {
+        "name": "Max Weight",
+        "type": "range",
+        "min": 0.0,
+        "max": 1.0,
+        "default": 1.0
+      },
+      {
+        "name": "Taper",
+        "type": "range",
+        "min": 0.0,
+        "max": 1.0,
+        "default": 0.3499999940395355
+      },
+      {
+        "name": "Sets",
+        "type": "choice",
+        "options": [
+          "1",
+          "2",
+          "3"
+        ],
+        "default": "2",
+        "values": [
+          0.0,
+          1.0,
+          2.0
+        ],
+        "default_value": 1.0
+      },
+      {
+        "name": "Cross Angle",
+        "type": "range",
+        "min": 0.0,
+        "max": 1.0,
+        "default": 0.3333333432674408
+      },
+      {
+        "name": "Engage Threshold",
+        "type": "range",
+        "min": 0.0,
+        "max": 1.0,
+        "default": 0.5199999809265137
+      },
+      {
+        "name": "Engage Softness",
+        "type": "range",
+        "min": 0.0,
+        "max": 1.0,
+        "default": 0.6399999856948853
+      },
+      {
+        "name": "Ink",
+        "type": "range",
+        "min": 0.0,
+        "max": 1.0,
+        "default": 0.05999999865889549
+      },
+      {
+        "name": "Ink_Green",
+        "type": "range",
+        "min": 0.0,
+        "max": 1.0,
+        "default": 0.05000000074505806
+      },
+      {
+        "name": "Ink_Blue",
+        "type": "range",
+        "min": 0.0,
+        "max": 1.0,
+        "default": 0.04500000178813934
+      },
+      {
+        "name": "Paper",
+        "type": "range",
+        "min": 0.0,
+        "max": 1.0,
+        "default": 0.949999988079071
+      },
+      {
+        "name": "Paper_Green",
+        "type": "range",
+        "min": 0.0,
+        "max": 1.0,
+        "default": 0.9300000071525574
+      },
+      {
+        "name": "Paper_Blue",
+        "type": "range",
+        "min": 0.0,
+        "max": 1.0,
+        "default": 0.8700000047683716
+      },
+      {
+        "name": "Plate Tone",
+        "type": "range",
+        "min": 0.0,
+        "max": 1.0,
+        "default": 0.10999999940395355
+      },
+      {
+        "name": "Bite",
+        "type": "range",
+        "min": 0.0,
+        "max": 1.0,
+        "default": 0.30000001192092896
+      },
+      {
+        "name": "Burr",
+        "type": "range",
+        "min": 0.0,
+        "max": 1.0,
+        "default": 0.25
+      },
+      {
+        "name": "Mix",
+        "type": "range",
+        "min": 0.0,
+        "max": 1.0,
+        "default": 1.0
+      },
+      {
+        "name": "Invert",
+        "type": "bool",
+        "default": false
+      }
+    ]
+  }
+}

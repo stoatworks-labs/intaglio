@@ -13,8 +13,11 @@
         igtest --limits                   does the plate go solid, and go bare?
         igtest --perpendicular            do the lines run across the gradient?
         igtest --crosshatch               does the second set arrive where it should?
+        igtest --smoothing                is the flow blurred by the sigma Flow Smoothing names, at any raster?
         igtest --negative                 do the checks above actually fail when they should?
         igtest --bench                    time a frame at 720p through 4K
+        igtest --glstate                  is the host's GL state handed back as it was found?
+        igtest --diag                     is the log folder made without a shell?
         igtest --pipe                     raw frames in, raw frames out
 
     `--pipe` takes the fleet's frame format, rosette's `rztest --pipe` exactly,
@@ -41,6 +44,7 @@
 */
 
 #include "Controls.h"
+#include "Diag.h"
 #include "Intaglio.h"
 #include "Shaders.h"
 
@@ -54,10 +58,14 @@
 #include <cstdarg>
 #include <cstdio>
 #include <cstring>
+#include <filesystem>
 #include <fstream>
+#include <functional>
+#include <iterator>
 #include <map>
 #include <sstream>
 #include <string>
+#include <sys/stat.h>
 #include <unistd.h>
 #include <vector>
 
@@ -819,6 +827,7 @@ struct Perturb
 	float weightModelGamma       = 0.0f;///< --weight: use this gamma in the model, not the plugin's
 	float crossExpectationOffset = 0.0f;///< --crosshatch: expect this much more than asked for
 	float limitSlack             = 0.0f;///< --limits: ask the plate for less than everything
+	double smoothingExpectationFactor = 1.0;///< --smoothing: expect a blur this much wider
 };
 
 //---------------------------------------------------------------------------
@@ -1671,6 +1680,146 @@ int runCrosshatch( const Perturb& perturb )
 // it is that a tolerance grows past the error it was meant to catch, or a
 // measurement quietly starts measuring something that is true either way.
 //---------------------------------------------------------------------------
+// --smoothing. Flow Smoothing blurs the tensor by the sigma it names, at every
+// raster, all the way to the top of its travel.
+//
+// A straight edge in a flat field makes the tensor a line about one pixel
+// wide (Detail at its finest), so after the blur its profile across the edge
+// is the blur kernel itself, and the second moment of that profile is the
+// kernel's sigma. A vertical edge measures the horizontal pass, a horizontal
+// one the vertical pass. Both are read in fractions of the frame height and
+// compared with what SmoothingFromParam says, at 1920x1080 and at 480x270.
+//
+// v0.1.0 clamped the blur to 32 taps a side, one a texel, so any sigma past
+// about 10.7 pixels was cut off short of three sigma. That is a large-raster
+// problem by construction: at 270 lines Flow Smoothing never reaches it, at
+// 1080 it does from about 0.73, at 4K from about 0.56. The same setting then
+// smoothed the flow by a different fraction of the frame at every size, and
+// the top of the control did a fraction of what it says.
+//
+// **The expectation** is the named sigma times 0.9866, which is the standard
+// deviation of a Gaussian cut off at three sigma -- the cut tensorBlurFor
+// makes on purpose. **The tolerance** is 3%, and it is made of the things the
+// measurement cannot remove: the edge's own width before the blur (two pixels
+// of Sobel, which measures about 0.37 px squared -- 1.5% of the sigma at the
+// smallest one measured, 3.6 px at 270), the half-float tensor, and the mip
+// level the spread taps read: a whole level at most twice the stride wide,
+// read by both passes, adds at most twice the stride squared to the variance,
+// which is under 1% of the sigma because the stride is at most 3 sigma over 32
+// (measured +0.8% at 0.9 on the 1080 raster, where the stride is just over
+// two and the level is four texels wide). The
+// settings are all ones the old cap reaches at 1080: v0.1.0 reads 5.9% short
+// there at 0.8, 24% at 0.9 and 45% at 1.0, so the band is two, eight and
+// fifteen times inside what it is here to catch. The two rasters must also
+// agree with each other to the same 3% (v0.1.0: 7%, 25% and 46% apart).
+//---------------------------------------------------------------------------
+constexpr double kSmoothingTruncation = 0.9866;
+constexpr double kSmoothingTolerance  = 0.03;
+
+Image edgeField( int width, int height, bool vertical )
+{
+	Image image( static_cast< size_t >( width ) * height * 4 );
+	for( int y = 0; y < height; ++y )
+		for( int x = 0; x < width; ++x )
+		{
+			const bool light = vertical ? x >= width / 2 : y >= height / 2;
+			unsigned char* px = &image[ ( static_cast< size_t >( y ) * width + x ) * 4 ];
+			px[ 0 ] = px[ 1 ] = px[ 2 ] = light ? 230 : 25;
+			px[ 3 ] = 255;
+		}
+	return image;
+}
+
+/// The blurred tensor's sigma across the edge, in fractions of the frame height.
+double measuredSmoothing( Rig& rig, bool vertical, double expectedPx )
+{
+	const int w = rig.width, h = rig.height;
+	std::vector< float > tensor( static_cast< size_t >( w ) * h * 4 );
+	glActiveTexture( GL_TEXTURE0 );
+	glBindTexture( GL_TEXTURE_2D, rig.plugin.FlowTextureID() );
+	glPixelStorei( GL_PACK_ALIGNMENT, 1 );
+	glGetTexImage( GL_TEXTURE_2D, 0, GL_RGBA, GL_FLOAT, tensor.data() );
+	glBindTexture( GL_TEXTURE_2D, 0 );
+
+	//Across the edge, through the middle of the frame: gxx along a row for a
+	//vertical edge, gyy down a column for a horizontal one.
+	const int length = vertical ? w : h;
+	const int reach  = std::min( static_cast< int >( std::ceil( 6.0 * expectedPx ) ), length / 2 - 1 );
+	double sum = 0.0, first = 0.0, second = 0.0;
+	for( int i = length / 2 - reach; i < length / 2 + reach; ++i )
+	{
+		const size_t at = vertical ? ( static_cast< size_t >( h / 2 ) * w + i ) * 4 + 0
+		                           : ( static_cast< size_t >( i ) * w + w / 2 ) * 4 + 1;
+		const double g = std::max( static_cast< double >( tensor[ at ] ), 0.0 );
+		sum += g;
+		first += g * i;
+		second += g * i * static_cast< double >( i );
+	}
+	if( sum <= 0.0 )
+		return 0.0;
+	const double mean = first / sum;
+	return std::sqrt( std::max( second / sum - mean * mean, 0.0 ) ) / static_cast< double >( h );
+}
+
+int runSmoothing( const Perturb& perturb )
+{
+	std::printf( "smoothing: Flow Smoothing blurs the flow by the sigma it names, at every raster, to the top of its travel\n\n" );
+
+	struct Raster
+	{
+		int w, h;
+	};
+	const Raster rasters[] = { { 1920, 1080 }, { 480, 270 } };
+	const float settings[] = { 0.8f, 0.9f, 1.0f };
+
+	//measured[ raster ][ setting ][ orientation ]
+	double measured[ 2 ][ 3 ][ 2 ] = {};
+
+	for( int r = 0; r < 2; ++r )
+	{
+		Rig rig;
+		if( !rig.Init( rasters[ r ].w, rasters[ r ].h, false ) )
+			return 1;
+		rig.Set( PT_DETAIL, 0.0f );
+
+		for( int s = 0; s < 3; ++s )
+			for( int o = 0; o < 2; ++o )
+			{
+				const bool vertical = o == 0;
+				rig.Upload( edgeField( rig.width, rig.height, vertical ) );
+				rig.Set( PT_SMOOTHING, settings[ s ] );
+				if( !rig.Render( 2 ) )
+					return 1;
+
+				const double named    = SmoothingFromParam( settings[ s ] );
+				const double expected = named * kSmoothingTruncation * perturb.smoothingExpectationFactor;
+				const double got      = measuredSmoothing( rig, vertical, named * rig.height );
+				measured[ r ][ s ][ o ] = got;
+
+				Check( std::fabs( got / expected - 1.0 ) <= kSmoothingTolerance,
+				       fmt( "%4dx%-4d Flow Smoothing %.2f, %s pass: sigma %.5f of the height, %.5f expected "
+				            "(%.1f px named, %+.1f%%)",
+				            rig.width, rig.height, settings[ s ], vertical ? "horizontal" : "vertical  ", got, expected,
+				            named * rig.height, ( got / expected - 1.0 ) * 100.0 ) );
+			}
+	}
+
+	std::printf( "\n" );
+	for( int s = 0; s < 3; ++s )
+		for( int o = 0; o < 2; ++o )
+		{
+			const double large = measured[ 0 ][ s ][ o ], small = measured[ 1 ][ s ][ o ];
+			const double apart = std::fabs( large - small ) / std::max( small, 1e-9 );
+			Check( apart <= kSmoothingTolerance,
+			       fmt( "Flow Smoothing %.2f, %s pass: 1080 and 270 agree to %.1f%% (%.5f against %.5f of the height)",
+			            settings[ s ], o == 0 ? "horizontal" : "vertical  ", apart * 100.0, large, small ) );
+		}
+
+	std::printf( "\n  %s\n", g_failures == 0 ? "PASS" : "FAIL" );
+	return g_failures == 0 ? 0 : 1;
+}
+
+//---------------------------------------------------------------------------
 int runNegative()
 {
 	struct Case
@@ -1707,6 +1856,11 @@ int runNegative()
 		p.limitSlack = 0.01f;
 		cases.push_back( { "limits", runLimits, p, "ask the plate for 99% weight instead of 100%" } );
 	}
+	{
+		Perturb p;
+		p.smoothingExpectationFactor = 1.15;
+		cases.push_back( { "smoothing", runSmoothing, p, "expect the flow blurred 15% wider than Flow Smoothing names" } );
+	}
 
 	int unfalsifiable = 0;
 
@@ -1736,7 +1890,10 @@ int runNegative()
 }
 
 //---------------------------------------------------------------------------
-int runBench()
+bool applySetting( IntaglioPlugin& plugin, const std::string& assignment, std::string& error );
+
+/// `--set` applies here too, so a worst case can be timed as well as the defaults.
+int runBench( const std::vector< std::string >& settings )
 {
 	struct Size
 	{
@@ -1750,6 +1907,15 @@ int runBench()
 		Rig rig;
 		if( !rig.Init( size.w, size.h, false ) )
 			return 1;
+		for( const std::string& setting : settings )
+		{
+			std::string error;
+			if( !applySetting( rig.plugin, setting, error ) )
+			{
+				std::fprintf( stderr, "--set %s: %s\n", setting.c_str(), error.c_str() );
+				return 2;
+			}
+		}
 
 		//Warm up: the first frames allocate and compile pipeline state.
 		//Timing them measures the driver.
@@ -1773,6 +1939,405 @@ int runBench()
 		             ( size.w + divisor - 1 ) / divisor, ( size.h + divisor - 1 ) / divisor, divisor );
 	}
 	return 0;
+}
+
+//---------------------------------------------------------------------------
+// --glstate. The host's GL state, handed back as it was found.
+//
+// FFGL's own rule is "default in, default out", and the SDK's Scoped* bindings
+// are built on it: every one clears to 0 on exit rather than restoring. The
+// fleet's rule, from Resolume Arena 7.29, is "hand back what was found". So
+// this hands the plugin a state as far from default as a host could make it
+// -- its own framebuffers, viewport, program, vertex array, array buffer,
+// textures on three units with the fourth active, blending on, a clear colour,
+// odd pack and unpack alignments, scissor, depth test and culling on -- and
+// reads every item back after InitGL, after five frames (the first, which
+// allocates and clears every buffer; a Line Pitch move that reallocates the
+// phase buffer; an input resize that reallocates the rest) and after DeInitGL.
+//
+// Then the picture: three frames of the card under that state, blending on,
+// must be byte-identical to the same three under a clean one. v0.1.0 drew its
+// own passes with whatever blending it was handed, so a host that left it on
+// mixed last frame's buffers into this frame's.
+//---------------------------------------------------------------------------
+struct GlSnapshot
+{
+	GLint drawFramebuffer = 0, readFramebuffer = 0, viewport[ 4 ] = {}, program = 0, vertexArray = 0,
+	      arrayBuffer = 0, activeUnit = 0, texture[ 4 ] = {};
+	GLint blendFunc[ 4 ] = {}, blendEquation[ 2 ] = {}, packAlignment = 0, unpackAlignment = 0, scissorBox[ 4 ] = {};
+	GLfloat clear[ 4 ] = {};
+	GLboolean blend = GL_FALSE, scissor = GL_FALSE, depth = GL_FALSE, cull = GL_FALSE, mask[ 4 ] = {};
+
+	static GlSnapshot Read()
+	{
+		GlSnapshot s;
+		glGetIntegerv( GL_DRAW_FRAMEBUFFER_BINDING, &s.drawFramebuffer );
+		glGetIntegerv( GL_READ_FRAMEBUFFER_BINDING, &s.readFramebuffer );
+		glGetIntegerv( GL_VIEWPORT, s.viewport );
+		glGetIntegerv( GL_CURRENT_PROGRAM, &s.program );
+		glGetIntegerv( GL_VERTEX_ARRAY_BINDING, &s.vertexArray );
+		glGetIntegerv( GL_ARRAY_BUFFER_BINDING, &s.arrayBuffer );
+		glGetIntegerv( GL_ACTIVE_TEXTURE, &s.activeUnit );
+		for( int unit = 0; unit < 4; ++unit )
+		{
+			glActiveTexture( static_cast< GLenum >( GL_TEXTURE0 + unit ) );
+			glGetIntegerv( GL_TEXTURE_BINDING_2D, &s.texture[ unit ] );
+		}
+		glActiveTexture( static_cast< GLenum >( s.activeUnit ) );
+		glGetIntegerv( GL_BLEND_SRC_RGB, &s.blendFunc[ 0 ] );
+		glGetIntegerv( GL_BLEND_DST_RGB, &s.blendFunc[ 1 ] );
+		glGetIntegerv( GL_BLEND_SRC_ALPHA, &s.blendFunc[ 2 ] );
+		glGetIntegerv( GL_BLEND_DST_ALPHA, &s.blendFunc[ 3 ] );
+		glGetIntegerv( GL_BLEND_EQUATION_RGB, &s.blendEquation[ 0 ] );
+		glGetIntegerv( GL_BLEND_EQUATION_ALPHA, &s.blendEquation[ 1 ] );
+		glGetIntegerv( GL_PACK_ALIGNMENT, &s.packAlignment );
+		glGetIntegerv( GL_UNPACK_ALIGNMENT, &s.unpackAlignment );
+		glGetIntegerv( GL_SCISSOR_BOX, s.scissorBox );
+		glGetFloatv( GL_COLOR_CLEAR_VALUE, s.clear );
+		s.blend   = glIsEnabled( GL_BLEND );
+		s.scissor = glIsEnabled( GL_SCISSOR_TEST );
+		s.depth   = glIsEnabled( GL_DEPTH_TEST );
+		s.cull    = glIsEnabled( GL_CULL_FACE );
+		glGetBooleanv( GL_COLOR_WRITEMASK, s.mask );
+		return s;
+	}
+};
+
+/// How many of the 22 items differ, each one named.
+constexpr int kGlStateItems = 22;
+
+int compareGlState( const char* when, const GlSnapshot& a, const GlSnapshot& b )
+{
+	int changed = 0;
+	std::string names;
+	auto item = [ & ]( bool same, const char* name ) {
+		if( same )
+			return;
+		++changed;
+		names += std::string( " " ) + name;
+	};
+	auto same4 = []( const auto* x, const auto* y ) {
+		return x[ 0 ] == y[ 0 ] && x[ 1 ] == y[ 1 ] && x[ 2 ] == y[ 2 ] && x[ 3 ] == y[ 3 ];
+	};
+	item( a.drawFramebuffer == b.drawFramebuffer, "draw-framebuffer" );
+	item( a.readFramebuffer == b.readFramebuffer, "read-framebuffer" );
+	item( same4( a.viewport, b.viewport ), "viewport" );
+	item( a.program == b.program, "program" );
+	item( a.vertexArray == b.vertexArray, "vertex-array" );
+	item( a.arrayBuffer == b.arrayBuffer, "array-buffer" );
+	item( a.activeUnit == b.activeUnit, "active-unit" );
+	item( a.texture[ 0 ] == b.texture[ 0 ], "unit-0-texture" );
+	item( a.texture[ 1 ] == b.texture[ 1 ], "unit-1-texture" );
+	item( a.texture[ 2 ] == b.texture[ 2 ], "unit-2-texture" );
+	item( a.texture[ 3 ] == b.texture[ 3 ], "unit-3-texture" );
+	item( a.blend == b.blend, "blend" );
+	item( same4( a.blendFunc, b.blendFunc ), "blend-func" );
+	item( a.blendEquation[ 0 ] == b.blendEquation[ 0 ] && a.blendEquation[ 1 ] == b.blendEquation[ 1 ], "blend-equation" );
+	item( same4( a.clear, b.clear ), "clear-colour" );
+	item( a.packAlignment == b.packAlignment, "pack-alignment" );
+	item( a.unpackAlignment == b.unpackAlignment, "unpack-alignment" );
+	item( a.scissor == b.scissor, "scissor" );
+	item( same4( a.scissorBox, b.scissorBox ), "scissor-box" );
+	item( a.depth == b.depth, "depth-test" );
+	item( a.cull == b.cull, "cull-face" );
+	item( same4( a.mask, b.mask ), "colour-mask" );
+	Check( changed == 0, fmt( "%-46s %d of %d state items changed%s", when, changed, kGlStateItems,
+	                          changed == 0 ? "" : ( ":" + names ).c_str() ) );
+	return changed;
+}
+
+/// A host program of its own, so "the program" is something other than 0.
+GLuint buildHostProgram()
+{
+	static const char* const vertex   = "#version 410 core\nvoid main() { gl_Position = vec4( 0.0 ); }\n";
+	static const char* const fragment = "#version 410 core\nout vec4 c;\nvoid main() { c = vec4( 1.0 ); }\n";
+	std::string error;
+	const GLuint vs = compileStage( GL_VERTEX_SHADER, vertex, error );
+	const GLuint fs = compileStage( GL_FRAGMENT_SHADER, fragment, error );
+	if( vs == 0 || fs == 0 )
+		return 0;
+	const GLuint program = glCreateProgram();
+	glAttachShader( program, vs );
+	glAttachShader( program, fs );
+	glLinkProgram( program );
+	glDeleteShader( vs );
+	glDeleteShader( fs );
+	GLint ok = GL_FALSE;
+	glGetProgramiv( program, GL_LINK_STATUS, &ok );
+	return ok == GL_TRUE ? program : 0;
+}
+
+int runGlState()
+{
+	std::printf( "glstate: the host's GL state is handed back as it was found, and does not reach the picture\n\n" );
+
+	constexpr int kW = 320, kH = 180;
+	constexpr int kSmallW = 256, kSmallH = 144;
+
+	//Everything the harness needs, made under a clean state before the host's
+	//is applied.
+	const Image card  = buildCard( kW, kH );
+	const Image small = buildCard( kSmallW, kSmallH );
+	const GLuint source      = makeTexture( kW, kH, GL_RGBA8, GL_UNSIGNED_BYTE, card.data() );
+	const GLuint sourceSmall = makeTexture( kSmallW, kSmallH, GL_RGBA8, GL_UNSIGNED_BYTE, small.data() );
+	const GLuint outputTex   = makeTexture( kW, kH, GL_RGBA8, GL_UNSIGNED_BYTE, nullptr );
+	const GLuint outputFBO   = makeFramebuffer( outputTex );
+	const GLuint readTex     = makeTexture( 16, 16, GL_RGBA8, GL_UNSIGNED_BYTE, nullptr );
+	const GLuint readFBO     = makeFramebuffer( readTex );
+	glBindFramebuffer( GL_FRAMEBUFFER, 0 );
+
+	const GLuint hostTex0 = makeTexture( 4, 4, GL_RGBA8, GL_UNSIGNED_BYTE, nullptr );
+	const GLuint hostTex1 = makeTexture( 4, 4, GL_RGBA8, GL_UNSIGNED_BYTE, nullptr );
+	const GLuint hostTex3 = makeTexture( 4, 4, GL_RGBA8, GL_UNSIGNED_BYTE, nullptr );
+	GLuint hostArray = 0, hostBuffer = 0;
+	glGenVertexArrays( 1, &hostArray );
+	glGenBuffers( 1, &hostBuffer );
+	glBindBuffer( GL_ARRAY_BUFFER, hostBuffer );
+	const float someVertices[ 4 ] = {};
+	glBufferData( GL_ARRAY_BUFFER, sizeof( someVertices ), someVertices, GL_STATIC_DRAW );
+	glBindBuffer( GL_ARRAY_BUFFER, 0 );
+	const GLuint hostProgram = buildHostProgram();
+	Check( hostProgram != 0, "the host's own program links" );
+
+	auto hostState = [ & ]( int vx, int vy, int vw, int vh ) {
+		glBindFramebuffer( GL_DRAW_FRAMEBUFFER, outputFBO );
+		glBindFramebuffer( GL_READ_FRAMEBUFFER, readFBO );
+		glViewport( vx, vy, vw, vh );
+		glUseProgram( hostProgram );
+		glBindVertexArray( hostArray );
+		glBindBuffer( GL_ARRAY_BUFFER, hostBuffer );
+		glActiveTexture( GL_TEXTURE0 );
+		glBindTexture( GL_TEXTURE_2D, hostTex0 );
+		glActiveTexture( GL_TEXTURE1 );
+		glBindTexture( GL_TEXTURE_2D, hostTex1 );
+		glActiveTexture( GL_TEXTURE2 );
+		glBindTexture( GL_TEXTURE_2D, 0 );
+		glActiveTexture( GL_TEXTURE3 );
+		glBindTexture( GL_TEXTURE_2D, hostTex3 );
+		glEnable( GL_BLEND );
+		glBlendFuncSeparate( GL_SRC_ALPHA, GL_ONE, GL_ONE, GL_ONE_MINUS_SRC_ALPHA );
+		glBlendEquation( GL_FUNC_ADD );
+		glClearColor( 0.1f, 0.2f, 0.3f, 0.4f );
+		glPixelStorei( GL_PACK_ALIGNMENT, 2 );
+		glPixelStorei( GL_UNPACK_ALIGNMENT, 8 );
+		glEnable( GL_SCISSOR_TEST );
+		glScissor( vx, vy, vw, vh );
+		glEnable( GL_DEPTH_TEST );
+		glEnable( GL_CULL_FACE );
+	};
+	auto cleanState = [ & ]() {
+		glBindFramebuffer( GL_FRAMEBUFFER, 0 );
+		glUseProgram( 0 );
+		glBindVertexArray( 0 );
+		glBindBuffer( GL_ARRAY_BUFFER, 0 );
+		for( int unit = 3; unit >= 0; --unit )
+		{
+			glActiveTexture( static_cast< GLenum >( GL_TEXTURE0 + unit ) );
+			glBindTexture( GL_TEXTURE_2D, 0 );
+		}
+		glDisable( GL_BLEND );
+		glBlendFunc( GL_ONE, GL_ZERO );
+		glClearColor( 0.0f, 0.0f, 0.0f, 0.0f );
+		glPixelStorei( GL_PACK_ALIGNMENT, 4 );
+		glPixelStorei( GL_UNPACK_ALIGNMENT, 4 );
+		glDisable( GL_SCISSOR_TEST );
+		glDisable( GL_DEPTH_TEST );
+		glDisable( GL_CULL_FACE );
+	};
+
+	FFGLTextureStruct input = {};
+	FFGLTextureStruct* inputs[ 1 ] = { &input };
+	auto feed = [ & ]( GLuint texture, int w, int h ) {
+		input.Width = input.HardwareWidth = static_cast< FFUInt32 >( w );
+		input.Height = input.HardwareHeight = static_cast< FFUInt32 >( h );
+		input.Handle                        = texture;
+	};
+	ProcessOpenGLStruct process = {};
+	process.numInputTextures    = 1;
+	process.inputTextures       = inputs;
+	process.HostFBO             = outputFBO;
+	FFGLViewportStruct viewport = { 0, 0, static_cast< FFUInt32 >( kW ), static_cast< FFUInt32 >( kH ) };
+
+	//---------------------------------------------------------------
+	// The state, item by item.
+	//---------------------------------------------------------------
+	int changed = 0;
+	while( glGetError() != GL_NO_ERROR )
+	{
+	}
+	{
+		IntaglioPlugin plugin;
+
+		hostState( 3, 5, 200, 100 );
+		GlSnapshot before = GlSnapshot::Read();
+		const bool initialised = plugin.InitGL( &viewport ) == FF_SUCCESS;
+		changed += compareGlState( "InitGL", before, GlSnapshot::Read() );
+		Check( initialised, "InitGL succeeds under the host's state" );
+		if( !initialised )
+			return 1;
+
+		//A Line Pitch the phase buffer has to be reallocated for, checked
+		//rather than assumed: a move that kept the divisor would test nothing.
+		const float coarse = ParamFromPitchLines( 20.0f );
+		const int divisorBefore =
+			IntaglioPlugin::PhaseDivisor( IntaglioPlugin::PitchPixels( plugin.GetFloatParameter( PT_PITCH ), kH ), kW, kH );
+		const int divisorAfter = IntaglioPlugin::PhaseDivisor( IntaglioPlugin::PitchPixels( coarse, kH ), kW, kH );
+		Check( divisorBefore != divisorAfter,
+		       fmt( "the Line Pitch move changes the phase divisor (%d to %d), so the phase buffer reallocates",
+		            divisorBefore, divisorAfter ) );
+
+		struct Step
+		{
+			const char* name;
+			std::function< void() > before;
+		};
+		const Step steps[] = {
+			{ "frame 1 (allocates and clears every buffer)", [ & ]() { feed( source, kW, kH ); } },
+			{ "frame 2", [ & ]() {} },
+			{ "frame 3 (Line Pitch moved: phase reallocates)", [ & ]() { plugin.SetFloatParameter( PT_PITCH, coarse ); } },
+			{ "frame 4 (input resized: every buffer)", [ & ]() { feed( sourceSmall, kSmallW, kSmallH ); } },
+			{ "frame 5", [ & ]() {} },
+		};
+		for( const Step& step : steps )
+		{
+			step.before();
+			hostState( 3, 5, 200, 100 );
+			before = GlSnapshot::Read();
+			const bool drew = plugin.ProcessOpenGL( &process ) == FF_SUCCESS;
+			changed += compareGlState( step.name, before, GlSnapshot::Read() );
+			if( !drew )
+				Check( false, fmt( "%s: ProcessOpenGL failed", step.name ) );
+		}
+
+		hostState( 3, 5, 200, 100 );
+		before = GlSnapshot::Read();
+		plugin.DeInitGL();
+		changed += compareGlState( "DeInitGL", before, GlSnapshot::Read() );
+		const GLenum error = glGetError();
+		Check( error == GL_NO_ERROR, fmt( "no GL error across all of it (0x%04x)", error ) );
+	}
+
+	//---------------------------------------------------------------
+	// The picture: the host's state must not reach it.
+	//---------------------------------------------------------------
+	auto render = [ & ]( bool underHost ) -> Image {
+		cleanState();
+		IntaglioPlugin plugin;
+		Image pixels( static_cast< size_t >( kW ) * kH * 4 );
+		if( plugin.InitGL( &viewport ) != FF_SUCCESS )
+			return pixels;
+		feed( source, kW, kH );
+		for( int frame = 0; frame < 3; ++frame )
+		{
+			if( underHost )
+				hostState( 0, 0, kW, kH );
+			else
+			{
+				cleanState();
+				glBindFramebuffer( GL_FRAMEBUFFER, outputFBO );
+				glViewport( 0, 0, kW, kH );
+			}
+			glClear( GL_COLOR_BUFFER_BIT );
+			plugin.ProcessOpenGL( &process );
+		}
+		cleanState();
+		glBindFramebuffer( GL_FRAMEBUFFER, outputFBO );
+		glPixelStorei( GL_PACK_ALIGNMENT, 1 );
+		glReadPixels( 0, 0, kW, kH, GL_RGBA, GL_UNSIGNED_BYTE, pixels.data() );
+		plugin.DeInitGL();
+		cleanState();
+		return pixels;
+	};
+	const Image plain     = render( false );
+	const Image underHost = render( true );
+	size_t differing = 0;
+	int worst        = 0;
+	for( size_t i = 0; i < plain.size(); ++i )
+	{
+		const int d = std::abs( static_cast< int >( plain[ i ] ) - static_cast< int >( underHost[ i ] ) );
+		differing += d != 0 ? 1 : 0;
+		worst = std::max( worst, d );
+	}
+	Check( differing == 0,
+	       fmt( "three frames under the host's state (blending on) are byte-identical to three under a clean one "
+	            "(%zu of %zu bytes differ, worst by %d)",
+	            differing, plain.size(), worst ) );
+
+	glDeleteProgram( hostProgram );
+	glDeleteBuffers( 1, &hostBuffer );
+	glDeleteVertexArrays( 1, &hostArray );
+	const GLuint textures[] = { source, sourceSmall, outputTex, readTex, hostTex0, hostTex1, hostTex3 };
+	glDeleteTextures( static_cast< GLsizei >( std::size( textures ) ), textures );
+	glDeleteFramebuffers( 1, &outputFBO );
+	glDeleteFramebuffers( 1, &readFBO );
+
+	std::printf( "\n  %d state items changed in all\n", changed );
+	std::printf( "\n  %s\n", g_failures == 0 ? "PASS" : "FAIL" );
+	return g_failures == 0 ? 0 : 1;
+}
+
+//---------------------------------------------------------------------------
+// --diag. The log folder is made without a shell, and a quote cannot break it.
+//
+// v0.1.0 made it with std::system( "mkdir -p '<path>'" ): a shell spawned from
+// inside the host, and an apostrophe anywhere in the path -- a home folder
+// called O'Brien is enough -- closed the quoted word early, so the folder was
+// never made and the one message the log exists for, which shader would not
+// compile, went nowhere. Run in a process of its own: diag::init() happens once
+// per process, and every other mode reaches it through InitGL first.
+//
+// The constructor's time is reported, not asserted. Arena 7.29 deinitialises
+// one instance on another thread while it builds the next, so a constructor
+// has to take microseconds; a time is a property of the machine, so it is the
+// number to look at, not a pass mark.
+//---------------------------------------------------------------------------
+int runDiag()
+{
+	std::printf( "diag: the log folder is made without a shell, quotes and all\n\n" );
+
+	const char* const tmp = std::getenv( "TMPDIR" );
+	std::string base      = std::string( tmp != nullptr && *tmp != '\0' ? tmp : "/tmp" );
+	if( base.back() != '/' )
+		base += '/';
+	base += "igtest-diag-XXXXXX";
+	if( mkdtemp( base.data() ) == nullptr )
+	{
+		std::fprintf( stderr, "could not make a scratch folder under %s\n", base.c_str() );
+		return 1;
+	}
+
+	const std::string folder = base + "/O'Brien's \"logs\"/intaglio";
+	setenv( "INTAGLIO_LOG_DIR", folder.c_str(), 1 );
+
+	const auto start = std::chrono::steady_clock::now();
+	diag::init();
+	const auto end = std::chrono::steady_clock::now();
+	diag::info( "igtest --diag probe" );
+
+	std::ifstream log( diag::logPath() );
+	std::stringstream text;
+	text << log.rdbuf();
+
+	struct stat info {};
+	const bool made = ::stat( folder.c_str(), &info ) == 0 && S_ISDIR( info.st_mode );
+	Check( made, fmt( "the log folder exists, with an apostrophe and double quotes in its path" ) );
+	Check( text.str().find( "igtest --diag probe" ) != std::string::npos, "and the log in it holds the line written" );
+	std::printf( "  info  diag::init took %.3f ms\n",
+	             std::chrono::duration< double, std::milli >( end - start ).count() );
+
+	{
+		const auto before = std::chrono::steady_clock::now();
+		IntaglioPlugin plugin;
+		const auto after = std::chrono::steady_clock::now();
+		std::printf( "  info  the constructor took %.1f us (Arena wants microseconds)\n",
+		             std::chrono::duration< double, std::micro >( after - before ).count() );
+	}
+
+	std::error_code ignored;
+	std::filesystem::remove_all( base, ignored );
+
+	std::printf( "\n  %s\n", g_failures == 0 ? "PASS" : "FAIL" );
+	return g_failures == 0 ? 0 : 1;
 }
 
 //---------------------------------------------------------------------------
@@ -2032,8 +2597,11 @@ int main( int argc, char** argv )
 				"  --limits              solid at the dark end, bare at the light end\n"
 				"  --perpendicular       on a ramp, the lines run across the gradient\n"
 				"  --crosshatch          the second set, and the angle between the sets\n"
+				"  --smoothing           the flow blurred by the sigma Flow Smoothing names, at two rasters\n"
 				"  --negative            every check above, against a wrong model, must fail\n"
-				"  --bench               time a frame at 720p through 4K\n"
+				"  --bench               time a frame at 720p through 4K (honours --set)\n"
+				"  --glstate             the host's GL state handed back as found, and kept out of the picture\n"
+				"  --diag                the log folder made without a shell, with quotes in its path\n"
 				"  --pipe                raw RGBA frames on stdin, raw RGBA frames on stdout\n"
 				"  --script PATH         parameter cues for --pipe: 'frame Name value'\n"
 				"  --width N / --height N / --fps N   the fleet's --pipe spelling; --fps changes nothing\n"
@@ -2073,7 +2641,9 @@ int main( int argc, char** argv )
 			++i;//no clock: see the header
 		else if( argument == "--flow" || argument == "--pitch" || argument == "--weight"
 		         || argument == "--limits" || argument == "--perpendicular" || argument == "--crosshatch"
-		         || argument == "--negative" || argument == "--bench" )
+		         || argument == "--smoothing"
+		         || argument == "--negative" || argument == "--bench" || argument == "--glstate"
+		         || argument == "--diag" )
 			mode = argument.substr( 2 );
 		else if( argument == "--size" && hasNext )
 		{
@@ -2102,6 +2672,10 @@ int main( int argc, char** argv )
 			             parameter.kind.c_str(), parameter.value );
 		return 0;
 	}
+
+	//--diag needs no GL, and has to reach diag::init() before InitGL does.
+	if( mode == "diag" )
+		return runDiag();
 
 	if( !cardPath.empty() )
 	{
@@ -2137,10 +2711,14 @@ int main( int argc, char** argv )
 		result = runPerpendicular( none );
 	else if( mode == "crosshatch" )
 		result = runCrosshatch( none );
+	else if( mode == "smoothing" )
+		result = runSmoothing( none );
 	else if( mode == "negative" )
 		result = runNegative();
 	else if( mode == "bench" )
-		result = runBench();
+		result = runBench( settings );
+	else if( mode == "glstate" )
+		result = runGlState();
 	else
 	{
 		Rig rig;

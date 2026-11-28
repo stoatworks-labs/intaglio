@@ -150,13 +150,22 @@ void main()
 
 //---------------------------------------------------------------------------
 // Pass 4: separable Gaussian on the tensor. Run twice, H then V.
+//
+// Three sigma in at most 32 taps a side. Up to 32 texels of reach that is one
+// tap a texel off level 0, as it always was. Past it the taps spread out to
+// Stride texels apart and read a whole mip level at least that wide, so the
+// blur is still the sigma Flow Smoothing asked for. v0.1.0 stopped at 32
+// texels instead -- a cut that only large rasters reach, so the same setting
+// smoothed a 4K plate about a third as much as a 270-line one.
 //---------------------------------------------------------------------------
 const char* const kTensorBlurShader = R"(#version 410 core
 
 uniform sampler2D TensorTexture;
 uniform vec2 Direction;   //one texel along the axis being blurred
-uniform float Sigma;
+uniform float Sigma;      //in texels
 uniform int Taps;         //half-width in taps, already clamped host-side
+uniform float Stride;     //texels between taps: 1 until the reach passes 32
+uniform float Lod;        //a whole mip level at least Stride texels wide: 0 at a stride of 1
 
 in vec2 uv;
 out vec4 fragColor;
@@ -165,7 +174,7 @@ void main()
 {
 	float twoSigmaSq = 2.0 * Sigma * Sigma;
 
-	vec3 sum = texture( TensorTexture, uv ).xyz;
+	vec3 sum = textureLod( TensorTexture, uv, Lod ).xyz;
 	float norm = 1.0;
 
 	for( int i = 1; i <= 32; ++i )
@@ -173,11 +182,11 @@ void main()
 		if( i > Taps )
 			break;
 
-		float d = float( i );
+		float d = float( i ) * Stride;
 		float w = exp( -d * d / twoSigmaSq );
 
-		sum += w * texture( TensorTexture, uv + Direction * d ).xyz;
-		sum += w * texture( TensorTexture, uv - Direction * d ).xyz;
+		sum += w * textureLod( TensorTexture, uv + Direction * d, Lod ).xyz;
+		sum += w * textureLod( TensorTexture, uv - Direction * d, Lod ).xyz;
 		norm += 2.0 * w;
 	}
 
@@ -226,7 +235,10 @@ uniform sampler2D FlowTexture;
 //really does run one way.
 vec4 flowAt( vec2 p )
 {
-	vec3 j = texture( FlowTexture, p ).xyz;
+	//Level 0, said outright (intaglio's change; nib reads texture()). The
+	//tensor buffer carries a mip chain for the blur, and the phase pass reads
+	//it from a smaller buffer, where an implicit level would be a coarse one.
+	vec3 j = textureLod( FlowTexture, p, 0.0 ).xyz;
 	float E = j.x, G = j.y, F = j.z;
 
 	float d = E - G;

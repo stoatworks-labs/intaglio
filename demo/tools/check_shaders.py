@@ -38,7 +38,7 @@ comparison, so the order is checked on both sides as well.
 ------------------------------------------------------------------- what it cannot
 
 Nothing here checks the *ported* half. `Controls.cpp`'s conversions,
-`PitchPixels`, `PhaseDivisor`, `tapsFor` and the pass order in plugin.js are a
+`PitchPixels`, `PhaseDivisor`, `tensorBlurFor` and the pass order in plugin.js are a
 hand translation of `Controls.cpp` and `Intaglio.cpp`, and only a reader can
 tell whether they still agree. Change one of those and change it here too.
 """

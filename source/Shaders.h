@@ -14,7 +14,10 @@
         4. **tensorBlur** picture size, run twice (H then V). Smooths the
                           *tensor*, which is the only correct way to average
                           orientations. Passes 2 to 4 are nib's, reused --
-                          see ATTRIBUTIONS.md.
+                          see ATTRIBUTIONS.md. Both tensor buffers carry a
+                          mip chain, so a blur wider than kMaxTaps texels
+                          spreads its taps over a coarser level instead of
+                          stopping short of three sigma.
         5. **phase**      a REDUCED buffer, RG32F. The two line integrals that
                           make the hatch coordinate. This is the pass that is
                           this plugin's own, and the only expensive one.
@@ -92,7 +95,9 @@ std::string PhaseShaderSource();
 /// reimplemented, so that what the measurement checks is the code that ships.
 std::string FlowProbeShaderSource();
 
-/// The largest number of taps the tensor blur will make to one side.
+/// The largest number of taps the tensor blur will make to one side. Past
+/// this many texels of reach the taps spread out rather than the loop
+/// growing, and read the mip level that averages the gap between them.
 constexpr int kMaxTaps = 32;
 
 /// The largest number of steps the phase walk will take. Past this the step

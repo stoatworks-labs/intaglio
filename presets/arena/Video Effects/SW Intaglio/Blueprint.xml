@@ -1,0 +1,73 @@
+<?xml version="1.0" encoding="UTF-8"?>
+
+<Preset name="Blueprint" uniqueId="IG01" className="SW Intaglio">
+  <versionInfo name="Resolume Arena" majorVersion="7" minorVersion="29" microVersion="0" revision="33052"/>
+  <RenderPass name="SW Intaglio" type="DryWetEffect" uniqueTypeId="IG01" uniqueId="2059702170309" baseType="DryWetEffect">
+    <Params name="Params">
+    </Params>
+    <RenderPass name="SW Intaglio" type="FFGLEffect" uniqueTypeId="IG01" uniqueId="2296641082579" baseType="Effect" dwType="Effect">
+      <Params name="Params">
+        <ParamRange name="Flow Smoothing" T="DOUBLE" default="0.5" value="0.5">
+          <PhaseSourceStatic name="PhaseSourceStatic"/>
+        </ParamRange>
+        <ParamRange name="Coherence" T="DOUBLE" default="0.30000001192092896" value="0">
+          <PhaseSourceStatic name="PhaseSourceStatic"/>
+        </ParamRange>
+        <ParamRange name="Line Pitch" T="DOUBLE" default="0.3799999952316284" value="0.35">
+          <PhaseSourceStatic name="PhaseSourceStatic"/>
+        </ParamRange>
+        <ParamRange name="Weight Curve" T="DOUBLE" default="0.6700000166893005" value="0.5">
+          <PhaseSourceStatic name="PhaseSourceStatic"/>
+        </ParamRange>
+        <ParamRange name="Min Weight" T="DOUBLE" default="0" value="0">
+          <PhaseSourceStatic name="PhaseSourceStatic"/>
+        </ParamRange>
+        <ParamRange name="Max Weight" T="DOUBLE" default="1" value="0.85">
+          <PhaseSourceStatic name="PhaseSourceStatic"/>
+        </ParamRange>
+        <ParamRange name="Taper" T="DOUBLE" default="0.3499999940395355" value="0">
+          <PhaseSourceStatic name="PhaseSourceStatic"/>
+        </ParamRange>
+        <ParamChoice name="Sets" T="FLOAT" default="1" value="1" storeChoices="0"/>
+        <ParamRange name="Cross Angle" T="DOUBLE" default="0.3333333432674408" value="0.5">
+          <PhaseSourceStatic name="PhaseSourceStatic"/>
+        </ParamRange>
+        <ParamRange name="Engage Threshold" T="DOUBLE" default="0.5199999809265137" value="0.55">
+          <PhaseSourceStatic name="PhaseSourceStatic"/>
+        </ParamRange>
+        <ParamRange name="Engage Softness" T="DOUBLE" default="0.6399999856948853" value="0.3">
+          <PhaseSourceStatic name="PhaseSourceStatic"/>
+        </ParamRange>
+        <ParamRange name="Ink" T="DOUBLE" default="0.05999999865889549" value="0.92">
+          <PhaseSourceStatic name="PhaseSourceStatic"/>
+        </ParamRange>
+        <ParamRange name="Ink_Green" T="DOUBLE" default="0.05000000074505806" value="0.95">
+          <PhaseSourceStatic name="PhaseSourceStatic"/>
+        </ParamRange>
+        <ParamRange name="Ink_Blue" T="DOUBLE" default="0.04500000178813934" value="1">
+          <PhaseSourceStatic name="PhaseSourceStatic"/>
+        </ParamRange>
+        <ParamRange name="Paper" T="DOUBLE" default="0.949999988079071" value="0.06">
+          <PhaseSourceStatic name="PhaseSourceStatic"/>
+        </ParamRange>
+        <ParamRange name="Paper_Green" T="DOUBLE" default="0.9300000071525574" value="0.18">
+          <PhaseSourceStatic name="PhaseSourceStatic"/>
+        </ParamRange>
+        <ParamRange name="Paper_Blue" T="DOUBLE" default="0.8700000047683716" value="0.42">
+          <PhaseSourceStatic name="PhaseSourceStatic"/>
+        </ParamRange>
+        <ParamRange name="Plate Tone" T="DOUBLE" default="0.10999999940395355" value="0">
+          <PhaseSourceStatic name="PhaseSourceStatic"/>
+        </ParamRange>
+        <ParamRange name="Bite" T="DOUBLE" default="0.30000001192092896" value="0">
+          <PhaseSourceStatic name="PhaseSourceStatic"/>
+        </ParamRange>
+        <ParamRange name="Burr" T="DOUBLE" default="0.25" value="0">
+          <PhaseSourceStatic name="PhaseSourceStatic"/>
+        </ParamRange>
+        <Param name="Invert" T="BOOL" default="0" value="1"/>
+      </Params>
+      <FFGLPlugin name="FFGLPlugin" uniqueId="IG01"/>
+    </RenderPass>
+  </RenderPass>
+</Preset>

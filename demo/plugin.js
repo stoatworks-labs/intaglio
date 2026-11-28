@@ -25,7 +25,7 @@
  *
  * The arithmetic between the host's 0..1 and the uniforms: every
  * `...FromParam` in `Controls.cpp`, and `PitchPixels`, `PhaseDivisor`,
- * `tapsFor`, `pow2AtMost` and `pow2AtLeast` from `Intaglio.cpp`, plus the pass
+ * `tensorBlurFor`, `pow2AtMost` and `pow2AtLeast` from `Intaglio.cpp`, plus the pass
  * order and the uniforms `ProcessOpenGL` sets. Nothing checks those but a
  * reader. They are small and they are the difference between a plausible plate
  * and the plugin's plate, so they are ported line for line rather than
@@ -192,8 +192,10 @@ const TENSOR_BLUR = `#version 410 core
 
 uniform sampler2D TensorTexture;
 uniform vec2 Direction;   //one texel along the axis being blurred
-uniform float Sigma;
+uniform float Sigma;      //in texels
 uniform int Taps;         //half-width in taps, already clamped host-side
+uniform float Stride;     //texels between taps: 1 until the reach passes 32
+uniform float Lod;        //a whole mip level at least Stride texels wide: 0 at a stride of 1
 
 in vec2 uv;
 out vec4 fragColor;
@@ -202,7 +204,7 @@ void main()
 {
 	float twoSigmaSq = 2.0 * Sigma * Sigma;
 
-	vec3 sum = texture( TensorTexture, uv ).xyz;
+	vec3 sum = textureLod( TensorTexture, uv, Lod ).xyz;
 	float norm = 1.0;
 
 	for( int i = 1; i <= 32; ++i )
@@ -210,11 +212,11 @@ void main()
 		if( i > Taps )
 			break;
 
-		float d = float( i );
+		float d = float( i ) * Stride;
 		float w = exp( -d * d / twoSigmaSq );
 
-		sum += w * texture( TensorTexture, uv + Direction * d ).xyz;
-		sum += w * texture( TensorTexture, uv - Direction * d ).xyz;
+		sum += w * textureLod( TensorTexture, uv + Direction * d, Lod ).xyz;
+		sum += w * textureLod( TensorTexture, uv - Direction * d, Lod ).xyz;
 		norm += 2.0 * w;
 	}
 
@@ -244,7 +246,10 @@ uniform sampler2D FlowTexture;
 //really does run one way.
 vec4 flowAt( vec2 p )
 {
-	vec3 j = texture( FlowTexture, p ).xyz;
+	//Level 0, said outright (intaglio's change; nib reads texture()). The
+	//tensor buffer carries a mip chain for the blur, and the phase pass reads
+	//it from a smaller buffer, where an implicit level would be a coarse one.
+	vec3 j = textureLod( FlowTexture, p, 0.0 ).xyz;
 	float E = j.x, G = j.y, F = j.z;
 
 	float d = E - G;
@@ -610,8 +615,15 @@ const kMaxPhaseSide = 1024;
 
 const kPi = 3.14159265358979324;
 
-/// Taps needed to cover a Gaussian out to three sigma, held to the shader's loop.
-const tapsFor = (sigma) => clamp(Math.ceil(sigma * 3.0), 1, kMaxTaps);
+/// tensorBlurFor: three sigma in at most kMaxTaps taps a side. One tap a texel
+/// off level 0 up to kMaxTaps texels of reach; past it the taps spread out to
+/// `stride` texels apart and read the first whole mip level at least that wide.
+function tensorBlurFor(sigma) {
+  const reach = sigma * 3.0;
+  if (reach <= kMaxTaps) return { taps: clamp(Math.ceil(reach), 1, kMaxTaps), stride: 1.0, lod: 0.0 };
+  const stride = reach / kMaxTaps;
+  return { taps: kMaxTaps, stride, lod: Math.max(Math.ceil(Math.log2(stride) - 1e-4), 0.0) };
+}
 
 /// `while( p * 2 <= static_cast< int >( value ) )` -- the cast truncates.
 function pow2AtMost(value) {
@@ -662,8 +674,10 @@ function createRenderer(gl, quad) {
   // is why it alone is 32-bit.
   const copyBuffer = new PassBuffer(gl, { filter: 'linear' });
   const toneBuffer = new PassBuffer(gl, { filter: 'linear', mip: true });
-  const tensorBuffer = new PassBuffer(gl, { filter: 'linear' });
-  const tensorTemp = new PassBuffer(gl, { filter: 'linear' });
+  // Mipmapped for the blur, whose spread taps read a coarser level. Every
+  // other reader asks for level 0 by name.
+  const tensorBuffer = new PassBuffer(gl, { filter: 'linear', mip: true });
+  const tensorTemp = new PassBuffer(gl, { filter: 'linear', mip: true });
   const phaseBuffer = new PassBuffer(gl, { filter: 'linear' });
   const inkBuffer = new PassBuffer(gl, { filter: 'linear' });
 
@@ -734,19 +748,27 @@ function createRenderer(gl, quad) {
       quad.draw();
 
       // 4. Smooth it, separably. Horizontal into the temp, vertical back.
-      const taps = tapsFor(smoothPx);
+      const blur = tensorBlurFor(smoothPx);
       const axes = [
         { target: tensorTemp, origin: tensorBuffer, dx: texelX, dy: 0.0 },
         { target: tensorBuffer, origin: tensorTemp, dx: 0.0, dy: texelY },
       ];
       for (const axis of axes) {
+        // A blur that reads a coarser level needs the chain built from what
+        // was just drawn; below the cap it reads level 0 and skips the build.
+        if (blur.lod > 0.0) {
+          gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+          axis.origin.generateMipmap();
+        }
         axis.target.bind();
         tensorBlurShader.use();
         bindTexture(gl, 0, axis.origin.texture);
         tensorBlurShader.setSampler('TensorTexture', 0);
         tensorBlurShader.set('Direction', axis.dx, axis.dy);
         tensorBlurShader.set('Sigma', smoothPx);
-        tensorBlurShader.setInt('Taps', taps);
+        tensorBlurShader.setInt('Taps', blur.taps);
+        tensorBlurShader.set('Stride', blur.stride);
+        tensorBlurShader.set('Lod', blur.lod);
         quad.draw();
       }
 
@@ -930,7 +952,7 @@ const demo = mountDemo({
 
   differences: [
     'Every pass on this page is the plugin’s own GLSL: copy, tone, structure tensor, tensor blur, phase walk, engraving and composite. demo/tools/check_shaders.py fails the repository’s verify script if a character of any of the nine shader strings drifts, or if the phase pass stops being assembled in the plugin’s order.',
-    'What is a port is the arithmetic around them — the Controls.cpp conversions and PitchPixels, PhaseDivisor and tapsFor from Intaglio.cpp — done here in JavaScript doubles where the plugin uses floats. Nothing checks that port but a reader.',
+    'What is a port is the arithmetic around them — the Controls.cpp conversions and PitchPixels, PhaseDivisor and tensorBlurFor from Intaglio.cpp — done here in JavaScript doubles where the plugin uses floats. Nothing checks that port but a reader.',
     'The phase buffer is sized from the ruling, not the raster, exactly as the plugin sizes it: the line under the picture gives the size and the divisor. At the finest rulings on a large composition the plugin’s own cap applies here too, and the finest lines alias there as they do in the host.',
     'There is no audio caveat, because Intaglio has no audio path; and nothing on this page is temporal, because the plate is a pure function of the frame. The clock only moves the generated clip.',
     'The plugin’s numerical proof — the ruling counted against width over pitch, the coverage at five tones against the weight curve, the two limits, and the angles the lines come out at, each at two rasters — is igtest in the repository. Nothing on this page measures anything.',

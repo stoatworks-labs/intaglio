@@ -301,6 +301,24 @@ step "Checks"
 "$BUILD/igtest" --limits
 "$BUILD/igtest" --perpendicular
 "$BUILD/igtest" --crosshatch
+# Flow Smoothing's sigma, measured off the blurred tensor at 1080 and 270, at
+# 0.8, 0.9 and 1.0 -- settings the v0.1.0 blur cut short at 32 texels on the
+# larger raster (5.9%, 24% and 45% short there).
+"$BUILD/igtest" --smoothing
+
+#---------------------------------------------------------------------------
+step "Host"
+#---------------------------------------------------------------------------
+# What a host needs that no picture check sees. --glstate: the host's
+# framebuffers, viewport, program, vertex array, array buffer, active unit and
+# textures, blending, clear colour, pack/unpack alignment, scissor, depth test,
+# culling and colour mask are handed back as found after InitGL, five frames
+# (allocation, a phase-buffer reallocation, a resize) and DeInitGL, and a host
+# that left blending on does not reach the picture. v0.1.0 changed 38 items
+# and 230005 of 230400 bytes. --diag: the log folder is made with mkdir(2), so
+# a quote in the path cannot stop it; v0.1.0's shell never made it.
+"$BUILD/igtest" --glstate
+"$BUILD/igtest" --diag
 
 #---------------------------------------------------------------------------
 step "Negative controls"
@@ -314,6 +332,22 @@ step "Dead controls"
 #---------------------------------------------------------------------------
 # The only thing that catches a uniform whose name does not match the C++.
 python3 tools/sweep.py --build "$(basename "$BUILD")"
+
+#---------------------------------------------------------------------------
+step "Arena presets"
+#---------------------------------------------------------------------------
+# The XML compiled into the plugin (presets/arena/**.xml) must be what
+# presets/arena.json says, built by the fleet kit in
+# stoatworks-backend/resolume-presets. The kit lives outside this repo, so a
+# machine without the backend checkout skips the check.
+KIT="${ARENA_PRESETS_KIT:-$HOME/Projects/infrastructure/stoatworks-backend/resolume-presets/arena_presets.py}"
+if [[ ! -f "$KIT" ]]; then
+	printf '   skipped: no kit at %s -- presets/arena/**.xml is UNCHECKED\n' "$KIT"
+elif python3 "$KIT" build . --check >/dev/null 2>&1; then
+	printf '   presets/arena/**.xml agrees with presets/arena.json\n'
+else
+	fail "presets/arena/**.xml is stale: run $KIT build ."
+fi
 
 #---------------------------------------------------------------------------
 step "Cost"
