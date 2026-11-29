@@ -199,7 +199,7 @@ so CI (`.github/workflows/ci.yml`) runs `--flow`, `--pitch`, `--weight`, `--limi
 passed. The Windows x64 DLL has been compiled with MSVC by `release.yml` on
 GitHub.
 
-WINDOWS_PENDING Before that, on Windows, a CI build of the v0.1.0 source went through the fleet's Arena gate on 2026-09-23 (Resolume Arena 7.27.1 on win-lab, Mesa llvmpipe, no GPU) and passed 9 of 9. It loads from Extra Effects, registers as `SW Intaglio` / `IG01` / effect, all 31 host parameters (Arena's Opacity plus these 30) match the declaration in name, order, type, range and default, it renders, Arena's log stays clean, and all 26 controls the gate probes moved the picture. That says nothing about speed or a real GPU.
+In Resolume Arena 7.27.1 on software rendering, v0.1.1 passes the fleet's Arena gate: it loads, draws and stays up, all 26 controls it probes change the picture, and all 6 presets are listed and recall exactly. Before that, on Windows, a CI build of the v0.1.0 source went through the fleet's Arena gate on 2026-09-23 (Resolume Arena 7.27.1 on win-lab, Mesa llvmpipe, no GPU) and passed 9 of 9. It loads from Extra Effects, registers as `SW Intaglio` / `IG01` / effect, all 31 host parameters (Arena's Opacity plus these 30) match the declaration in name, order, type, range and default, it renders, Arena's log stays clean, and all 26 controls the gate probes moved the picture. That says nothing about speed or a real GPU.
 
 The plugin shows 30 parameters in all (`igtest --list`): the 25 controls and a
 five-entry About block (About, User guide, Project page, Source on GitHub,

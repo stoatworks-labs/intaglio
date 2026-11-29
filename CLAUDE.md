@@ -139,7 +139,7 @@ anything about how the hatch sets combine.
   macOS it was loaded into Arena 7.29 on an Apple M4 Max (a local build,
   driven through Arena's REST API): all six presets listed and recalled
   exactly, drawn on a still test card. `tools/verify.sh` passes. Windows:
-  WINDOWS_PENDING
+  In Resolume Arena 7.27.1 on software rendering, v0.1.1 passes the fleet's Arena gate: it loads, draws and stays up, all 26 controls it probes change the picture, and all 6 presets are listed and recall exactly.
 
 ## Not done yet
 - On macOS, only the REST-driven Arena 7.29 run above: never used in a show,

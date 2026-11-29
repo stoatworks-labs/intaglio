@@ -27,7 +27,7 @@ the bottom is a tone ramp covering every weight the curve can ask for.*
 > On macOS, v0.1.1 has been loaded into Resolume Arena 7.29 and driven through Arena's REST API:
 > all six presets are in the preset menu and each one recalls exactly. That was on a still test
 > card, so I haven't yet watched it on moving video in Resolume, or used it in a show.
-> WINDOWS_PENDING Before that, a build of v0.1.0 loaded, registered and rendered in Resolume
+> In Resolume Arena 7.27.1 on software rendering, v0.1.1 passes the fleet's Arena gate: it loads, draws and stays up, all 26 controls it probes change the picture, and all 6 presets are listed and recall exactly. Before that, a build of v0.1.0 loaded, registered and rendered in Resolume
 > Arena 7.27.1 on Windows, with every control matching what the plugin declares and every one of
 > them moving the picture. That was on software rendering, so it says nothing about a GPU. I
 > haven't checked how the controls look in the host's inspector, for example whether Ink and

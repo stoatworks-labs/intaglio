@@ -538,7 +538,7 @@ preset menu and each recalls exactly the values `presets/arena.json` gives.
 They were drawn on a still test card, so this says nothing about moving
 video in Resolume; `tools/verify.sh` passes on the same build.
 
-**Windows, v0.1.1:** WINDOWS_PENDING
+**Windows, v0.1.1:** In Resolume Arena 7.27.1 on software rendering, v0.1.1 passes the fleet's Arena gate: it loads, draws and stays up, all 26 controls it probes change the picture, and all 6 presets are listed and recall exactly.
 
 **Windows, in Resolume Arena 7.27.1** (win-lab, llvmpipe, 2026-09-23): a CI build of v0.1.0 passed the fleet's Arena gate 9 of 9 — loads, registers as `SW Intaglio` / `IG01` / effect, all 31 host parameters as declared, renders, and all 26 probed controls move the picture.
 
